@@ -526,6 +526,7 @@ class RemoteDeviceConfigApplier:
                         e,
                     )
                 rt.remote_downloading_game_ids.discard(gid)
+                deps.app_ctx.reload_game_menu = True
 
             def on_failure(gid: str, error: str) -> None:
                 _log.warning(
@@ -656,6 +657,7 @@ class RemoteDeviceConfigApplier:
                     )
                     self._publish_startup_recovery_game_status(game_id, gver, "ready")
                     rt.remote_downloading_game_ids.discard(game_id)
+                    self._deps.app_ctx.reload_game_menu = True
 
                 def on_failure(game_id: str, error: str) -> None:
                     _log.warning(
