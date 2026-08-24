@@ -26,7 +26,7 @@ from core.helpers import (
     terminate_process_group,
 )
 from core.app_env import ensure_app_venv, ensure_app_venv_after_extract, install_app_tarball
-from core.app_metadata import read_app_metadata, write_app_metadata
+from core.app_metadata import read_app_metadata, resolve_app_metadata, write_app_metadata
 from core.retry import retry_with_backoff
 from domain.app_context import AppContext
 from runtime.api_token_store import build_api_headers
@@ -346,7 +346,7 @@ def restart_widget_process(
     if not os.path.isdir(widget_path):
         _request_missing_widget_download(widget_id)
         return
-    if read_app_metadata(widget_id).get("type") != "widget":
+    if resolve_app_metadata(widget_id).get("type") != "widget":
         _log.error("widget: refusing launch %s: missing or invalid widget sidecar", widget_id)
         return
     # Don't block the main thread waiting for venv setup (can take 30-50s).
@@ -590,7 +590,7 @@ def start_page_process(page: dict) -> dict:
                 }
             )
             continue
-        if read_app_metadata(widget["id"]).get("type") != "widget":
+        if resolve_app_metadata(widget["id"]).get("type") != "widget":
             _log.error("widget: refusing launch %s: missing or invalid widget sidecar", widget["id"])
             widgets.append(
                 {"process": None, "shm": None, "widget": widget, "loading": False, "has_small_widget": None}

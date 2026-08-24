@@ -13,7 +13,7 @@ import time
 from pathlib import Path, PurePosixPath
 
 from core.helpers import app_dir, uv_bin
-from core.app_metadata import read_app_metadata
+from core.app_metadata import resolve_app_metadata
 from core.retry import retry_with_backoff, FAST_BACKOFF_SECONDS
 from update_repair import mark_update_repair_pending, request_forcefsck
 
@@ -27,14 +27,14 @@ TARBALL_PYPROJECT_MARKER = ".dartsnut_tarball_pyproject"
 
 def read_app_type(app_id: str) -> str | None:
     """Return canonical sidecar type for app_id, or None when unavailable."""
-    metadata = read_app_metadata(app_id)
+    metadata = resolve_app_metadata(app_id)
     app_type = metadata.get("type")
     return app_type if app_type in ("game", "widget") else None
 
 
 def _read_backend_version(app_id: str) -> str:
     """Return sidecar version; empty string when sidecar is invalid/missing."""
-    return str(read_app_metadata(app_id).get("version") or "")
+    return str(resolve_app_metadata(app_id).get("version") or "")
 
 
 def _template_path(app_type: str) -> Path:

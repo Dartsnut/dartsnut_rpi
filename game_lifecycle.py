@@ -19,7 +19,7 @@ from core.helpers import (
     terminate_process_group,
 )
 from core.app_env import ensure_app_venv, install_app_tarball
-from core.app_metadata import read_app_metadata, write_app_metadata
+from core.app_metadata import read_app_metadata, resolve_app_metadata, write_app_metadata
 from core.retry import retry_with_backoff
 from runtime.api_token_store import build_api_headers
 from runtime.game_secret_store import get_pico8_key
@@ -540,7 +540,7 @@ def start_game_process(gameid: str) -> dict:
         ensure_game_downloaded(gameid)
     if not os.path.isdir(game_path):
         return None
-    metadata = read_app_metadata(gameid)
+    metadata = resolve_app_metadata(gameid)
     if metadata.get("type") != "game":
         _log.error("Refusing to start %s: missing or invalid game sidecar", gameid)
         return None
@@ -626,7 +626,7 @@ def load_game_list() -> list:
         if not os.path.isfile(os.path.join(path, "main.py")):
             continue
         try:
-            metadata = read_app_metadata(name)
+            metadata = resolve_app_metadata(name)
             if metadata.get("type") != "game":
                 continue
             backend_id = str(metadata.get("id") or "").strip()
@@ -682,7 +682,7 @@ def local_game_index() -> dict[str, str]:
         if not os.path.isfile(os.path.join(path, "main.py")):
             continue
         try:
-            metadata = read_app_metadata(name)
+            metadata = resolve_app_metadata(name)
             if metadata.get("type") != "game":
                 continue
             game_id = str(metadata.get("id") or "").strip()

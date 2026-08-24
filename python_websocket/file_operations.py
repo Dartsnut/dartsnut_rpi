@@ -16,7 +16,7 @@ from python_websocket.error_handler import (
 
 from machine_state_service import get_machine_state_service
 from core.app_env import ensure_app_venv, install_app_tarball
-from core.app_metadata import read_app_metadata, write_app_metadata
+from core.app_metadata import read_app_metadata, resolve_app_metadata, write_app_metadata
 from runtime.api_token_store import build_api_headers
 
 _log = logging.getLogger(__name__)
@@ -903,7 +903,7 @@ def get_app_list():
             if not os.path.isfile(os.path.join(app_path, "main.py")):
                 continue
             try:
-                metadata = read_app_metadata(name)
+                metadata = resolve_app_metadata(name)
                 app_type = str(metadata.get("type") or "").strip()
                 app_id = str(metadata.get("id") or "").strip()
                 if app_type not in ("game", "widget") or not app_id:

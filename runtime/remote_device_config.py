@@ -15,7 +15,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from domain.app_context import AppContext
 from domain.game_remote_sync import handle_incoming_game_status
-from core.app_metadata import read_app_metadata
+from core.app_metadata import resolve_app_metadata
 from runtime.brightness import normalize_inbound_brightness
 
 _log = logging.getLogger(__name__)
@@ -602,7 +602,7 @@ class RemoteDeviceConfigApplier:
             app_path = os.path.join(os.getcwd(), "apps", game_id)
             if not os.path.isfile(os.path.join(app_path, "main.py")):
                 return False
-            metadata = read_app_metadata(game_id)
+            metadata = resolve_app_metadata(game_id)
             return metadata.get("type") == "game" and bool(str(metadata.get("id") or "").strip())
 
         if rt.startup_missing_ready_games_recovery_done:
