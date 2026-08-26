@@ -391,7 +391,4 @@ def _perform_update_locked(before_terminal_action, defer_terminal_actions, befor
         return handle_exception("perform_update", e, "Update failed")
     finally:
         if upgrade_started:
-            try:
-                set_upgrade_in_progress(False)
-            except Exception:
-                pass
+            set_upgrade_in_progress(False)

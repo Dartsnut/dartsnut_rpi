@@ -23,12 +23,34 @@ set_upgrade_in_progress() {
     sudo mv -f "${temporary_path}" "${UPGRADE_STATE_PATH}" || return 1
 }
 
+clear_upgrade_in_progress() {
+    local state_dir
+    state_dir="$(dirname "${UPGRADE_STATE_PATH}")"
+    if set_upgrade_in_progress 0; then
+        return 0
+    fi
+    echo "Unable to write inactive firmware upgrade state; removing stale flag" >&2
+    sudo rm -f "${state_dir}/.upgrade_in_progress.$$" "${UPGRADE_STATE_PATH}"
+}
+
+finish_upgrade_state() {
+    local status=$?
+    trap - EXIT
+    if ! clear_upgrade_in_progress; then
+        echo "Unable to clear firmware upgrade state" >&2
+        if [ "${status}" -eq 0 ]; then
+            status=1
+        fi
+    fi
+    exit "${status}"
+}
+
 if [ "${UPGRADE_STATE_MANAGED}" != "1" ]; then
     if ! set_upgrade_in_progress 1; then
         echo "Unable to publish firmware upgrade state" >&2
         exit 1
     fi
-    trap 'status=$?; trap - EXIT; set_upgrade_in_progress 0; exit "${status}"' EXIT
+    trap finish_upgrade_state EXIT
 fi
 
 # shellcheck source=scripts/uv_env.sh
@@ -244,7 +266,7 @@ else
     echo "Warning: ${KERNEL_ROLLBACK_SCRIPT} not found or not executable; skipping kernel compatibility check."
 fi
 
-if ! set_upgrade_in_progress 0; then
+if ! clear_upgrade_in_progress; then
     echo "Unable to clear firmware upgrade state; refusing terminal restart" >&2
     exit 1
 fi

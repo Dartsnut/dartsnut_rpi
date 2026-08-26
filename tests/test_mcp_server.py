@@ -195,8 +195,11 @@ def test_update_script_manages_upgrade_state_around_terminal_actions():
 
     assert 'UPGRADE_STATE_PATH="/run/dartsnut/upgrade_in_progress"' in update
     assert "set_upgrade_in_progress 1" in update
-    assert "trap 'status=$?; trap - EXIT; set_upgrade_in_progress 0; exit \"${status}\"' EXIT" in update
-    clear = update.index("set_upgrade_in_progress 0", update.index(defer_block))
+    assert "trap finish_upgrade_state EXIT" in update
+    assert 'sudo rm -f "${state_dir}/.upgrade_in_progress.$$" "${UPGRADE_STATE_PATH}"' in update
+    assert 'if [ "${status}" -eq 0 ]; then' in update
+    clear_block = "if ! clear_upgrade_in_progress; then"
+    clear = update.index(clear_block, update.index(defer_block))
     assert update.index('echo "== Final kernel compatibility check =="') < clear
     assert update.index(
         'DARTSNUT_KERNEL_ROLLBACK_DEFER_REBOOT=1 "${KERNEL_ROLLBACK_SCRIPT}"',
@@ -204,5 +207,4 @@ def test_update_script_manages_upgrade_state_around_terminal_actions():
     ) < clear
     assert clear < update.index("restart dartsnut_matrix.service")
     assert clear < update.index("sudo reboot", clear)
-    assert 'if ! set_upgrade_in_progress 0; then' in update
-    assert update.index('if ! set_upgrade_in_progress 0; then') < update.index('trap - EXIT', clear)
+    assert clear < update.index('trap - EXIT', clear)
