@@ -162,16 +162,18 @@ def test_kernel_rollback_check_order_matches_calling_context():
     setup = open("setup.sh", encoding="utf-8").read().strip()
     update = open("update.sh", encoding="utf-8").read().strip()
 
-    final_check = """echo "== Final kernel compatibility check =="
+    setup_final_check = """echo "== Final kernel compatibility check =="
 
 if [ -x "${KERNEL_ROLLBACK_SCRIPT}" ]; then
     "${KERNEL_ROLLBACK_SCRIPT}" || exit $?
 else
     echo "Warning: ${KERNEL_ROLLBACK_SCRIPT} not found or not executable; skipping kernel compatibility check."
 fi"""
+    update_final_check = 'echo "== Final kernel compatibility check =="'
 
-    assert setup.endswith(final_check)
-    assert update.index(final_check) < update.index("restart dartsnut_python.service")
+    assert setup.endswith(setup_final_check)
+    assert update.index(update_final_check) < update.index("restart dartsnut_python.service")
+    assert 'DARTSNUT_KERNEL_ROLLBACK_DEFER_REBOOT=1 "${KERNEL_ROLLBACK_SCRIPT}"' in update
 
 
 def test_update_script_can_defer_terminal_actions_for_python_orchestration():
@@ -185,3 +187,24 @@ fi"""
     assert defer_block in update
     assert update.index(defer_block) < update.index(final_check)
     assert update.index(defer_block) < update.index("restart dartsnut_python.service")
+
+
+def test_update_script_manages_upgrade_state_around_terminal_actions():
+    update = open("update.sh", encoding="utf-8").read()
+    defer_block = 'if [ "${DARTSNUT_UPDATE_DEFER_TERMINAL_ACTIONS:-0}" = "1" ]; then'
+
+    assert 'UPGRADE_STATE_PATH="/run/dartsnut/upgrade_in_progress"' in update
+    assert "set_upgrade_in_progress 1" in update
+    assert "trap finish_upgrade_state EXIT" in update
+    assert 'sudo rm -f "${state_dir}/.upgrade_in_progress.$$" "${UPGRADE_STATE_PATH}"' in update
+    assert 'if [ "${status}" -eq 0 ]; then' in update
+    clear_block = "if ! clear_upgrade_in_progress; then"
+    clear = update.index(clear_block, update.index(defer_block))
+    assert update.index('echo "== Final kernel compatibility check =="') < clear
+    assert update.index(
+        'DARTSNUT_KERNEL_ROLLBACK_DEFER_REBOOT=1 "${KERNEL_ROLLBACK_SCRIPT}"',
+        update.index(defer_block),
+    ) < clear
+    assert clear < update.index("restart dartsnut_matrix.service")
+    assert clear < update.index("sudo reboot", clear)
+    assert clear < update.index('trap - EXIT', clear)
