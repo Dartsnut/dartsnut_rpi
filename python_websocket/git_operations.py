@@ -334,9 +334,13 @@ def _perform_update_locked(before_terminal_action, defer_terminal_actions, befor
             uv_default_index=uv_default_index,
         )
         if defer_terminal_actions:
-            set_upgrade_in_progress(False)
-            upgrade_started = False
-            _run_terminal_update_actions(before_terminal)
+            def clear_upgrade_before_terminal():
+                nonlocal upgrade_started
+                set_upgrade_in_progress(False)
+                upgrade_started = False
+                before_terminal()
+
+            _run_terminal_update_actions(clear_upgrade_before_terminal)
 
         # Create flag file to indicate successful update
         flag_path = "/tmp/firmware_updated.flag"
@@ -348,9 +352,8 @@ def _perform_update_locked(before_terminal_action, defer_terminal_actions, befor
         return {"action": "perform_update", "message": "Update successful"}
     except subprocess.CalledProcessError as e:
         mark_update_repair_pending()
-        if not upgrade_started:
-            set_upgrade_in_progress(True)
-            upgrade_started = True
+        set_upgrade_in_progress(True)
+        upgrade_started = True
         # Rollback to old commit
         try:
             subprocess.run(

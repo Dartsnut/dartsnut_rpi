@@ -227,6 +227,7 @@ def test_perform_update_defers_terminal_actions_and_calls_callback_before_restar
     _use_direct_update_sources(monkeypatch)
     calls = []
     callback_calls = []
+    state_at_terminal_calls = []
     upgrade_states = _record_upgrade_state(monkeypatch)
 
     monkeypatch.setattr(git_operations, "_get_current_branch", lambda: "master")
@@ -235,6 +236,12 @@ def test_perform_update_defers_terminal_actions_and_calls_callback_before_restar
         calls.append((cmd, kwargs.get("env")))
         if cmd == ["git", "rev-parse", "HEAD"]:
             return _cp("oldsha\n")
+        if cmd == [
+            "env",
+            "DARTSNUT_KERNEL_ROLLBACK_DEFER_REBOOT=1",
+            "scripts/rollback_rpi_kernel_6_12.sh",
+        ] or cmd == ["sudo", "systemctl", "restart", "dartsnut_matrix.service"]:
+            state_at_terminal_calls.append((cmd, upgrade_states[-1]))
         return _cp("")
 
     monkeypatch.setattr(git_operations.subprocess, "run", fake_run)
@@ -266,12 +273,24 @@ def test_perform_update_defers_terminal_actions_and_calls_callback_before_restar
     assert calls[9][0] == ["sudo", "systemctl", "restart", "dartsnut_watchdog.service"]
     assert calls[10][0] == ["sudo", "systemctl", "restart", "dartsnut_python.service"]
     assert upgrade_states == [True, False]
+    assert state_at_terminal_calls == [
+        (
+            [
+                "env",
+                "DARTSNUT_KERNEL_ROLLBACK_DEFER_REBOOT=1",
+                "scripts/rollback_rpi_kernel_6_12.sh",
+            ],
+            True,
+        ),
+        (["sudo", "systemctl", "restart", "dartsnut_matrix.service"], False),
+    ]
 
 
 def test_perform_update_calls_callback_right_before_reboot(monkeypatch):
     _use_direct_update_sources(monkeypatch)
     calls = []
     callback_calls = []
+    state_at_terminal_calls = []
     upgrade_states = _record_upgrade_state(monkeypatch)
 
     monkeypatch.setattr(git_operations, "_get_current_branch", lambda: "master")
@@ -285,7 +304,10 @@ def test_perform_update_calls_callback_right_before_reboot(monkeypatch):
             "DARTSNUT_KERNEL_ROLLBACK_DEFER_REBOOT=1",
             "scripts/rollback_rpi_kernel_6_12.sh",
         ]:
+            state_at_terminal_calls.append((cmd, upgrade_states[-1]))
             return _cp("", returncode=git_operations.KERNEL_ROLLBACK_REBOOT_DEFERRED)
+        if cmd == ["sudo", "reboot"]:
+            state_at_terminal_calls.append((cmd, upgrade_states[-1]))
         return _cp("")
 
     monkeypatch.setattr(git_operations.subprocess, "run", fake_run)
@@ -306,6 +328,17 @@ def test_perform_update_calls_callback_right_before_reboot(monkeypatch):
         cmd[:3] == ["sudo", "systemctl", "restart"] for cmd, _check in calls
     )
     assert upgrade_states == [True, False]
+    assert state_at_terminal_calls == [
+        (
+            [
+                "env",
+                "DARTSNUT_KERNEL_ROLLBACK_DEFER_REBOOT=1",
+                "scripts/rollback_rpi_kernel_6_12.sh",
+            ],
+            True,
+        ),
+        (["sudo", "reboot"], False),
+    ]
 
 
 def test_perform_update_without_callback_uses_direct_update_script(monkeypatch):
@@ -416,7 +449,7 @@ def test_perform_update_repairs_runtime_after_rollback(monkeypatch):
     assert result["error_code"] == "6004"
     assert callback_calls == [8]
     assert repair_markers == ["mark", "clear"]
-    assert upgrade_states == [True, False]
+    assert upgrade_states == [True, True, False]
     assert [cmd for cmd, _env in calls] == [
         ["git", "rev-parse", "HEAD"],
         ["git", "reset", "--hard"],
@@ -427,6 +460,33 @@ def test_perform_update_repairs_runtime_after_rollback(monkeypatch):
         ["git", "reset", "--hard", "oldsha"],
         ["sudo", "env", "UV_DEFAULT_INDEX=https://pypi.org/simple", "DARTSNUT_UPGRADE_STATE_MANAGED=1", "DARTSNUT_UPDATE_DEFER_TERMINAL_ACTIONS=1", "./update.sh"],
     ]
+
+
+def test_perform_update_reasserts_upgrade_state_after_direct_update_failure(monkeypatch):
+    _use_direct_update_sources(monkeypatch)
+    update_calls = 0
+    upgrade_states = _record_upgrade_state(monkeypatch)
+
+    monkeypatch.setattr(git_operations, "_get_current_branch", lambda: "master")
+    monkeypatch.setattr(git_operations, "mark_update_repair_pending", lambda: None)
+    monkeypatch.setattr(git_operations, "clear_update_repair_pending", lambda: None)
+
+    def fake_run(cmd, **kwargs):
+        nonlocal update_calls
+        if cmd == ["git", "rev-parse", "HEAD"]:
+            return _cp("oldsha\n")
+        if cmd[-1:] == ["./update.sh"]:
+            update_calls += 1
+            if update_calls == 1:
+                raise subprocess.CalledProcessError(1, cmd)
+        return _cp("")
+
+    monkeypatch.setattr(git_operations.subprocess, "run", fake_run)
+
+    result = git_operations.perform_update()
+
+    assert result["error_code"] == "6004"
+    assert upgrade_states == [True, True, False]
 
 
 def test_perform_update_leaves_pending_repair_when_rollback_update_fails(monkeypatch):
@@ -472,7 +532,7 @@ def test_perform_update_leaves_pending_repair_when_rollback_update_fails(monkeyp
     assert result["error_code"] == "6005"
     assert callback_calls == [8]
     assert repair_markers == ["mark"]
-    assert upgrade_states == [True, False]
+    assert upgrade_states == [True, True, False]
     assert [cmd for cmd, _env in calls] == [
         ["git", "rev-parse", "HEAD"],
         ["git", "reset", "--hard"],
