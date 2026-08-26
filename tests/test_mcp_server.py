@@ -171,6 +171,7 @@ else
 fi"""
 
     assert setup.endswith(final_check)
+    assert update.index("set_upgrade_in_progress 0") < update.index(final_check)
     assert update.index(final_check) < update.index("restart dartsnut_python.service")
 
 
@@ -185,3 +186,18 @@ fi"""
     assert defer_block in update
     assert update.index(defer_block) < update.index(final_check)
     assert update.index(defer_block) < update.index("restart dartsnut_python.service")
+
+
+def test_update_script_manages_upgrade_state_around_terminal_actions():
+    update = open("update.sh", encoding="utf-8").read()
+    defer_block = 'if [ "${DARTSNUT_UPDATE_DEFER_TERMINAL_ACTIONS:-0}" = "1" ]; then'
+
+    assert 'UPGRADE_STATE_PATH="/run/dartsnut/upgrade_in_progress"' in update
+    assert "set_upgrade_in_progress 1" in update
+    assert "trap 'status=$?; trap - EXIT; set_upgrade_in_progress 0; exit \"${status}\"' EXIT" in update
+    clear = update.index("set_upgrade_in_progress 0", update.index(defer_block))
+    assert clear < update.index('echo "== Final kernel compatibility check =="')
+    assert clear < update.index('"${KERNEL_ROLLBACK_SCRIPT}"')
+    assert clear < update.index("restart dartsnut_matrix.service")
+    assert 'if ! set_upgrade_in_progress 0; then' in update
+    assert update.index('if ! set_upgrade_in_progress 0; then') < update.index('trap - EXIT', clear)

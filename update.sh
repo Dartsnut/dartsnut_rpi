@@ -7,6 +7,27 @@ SYSTEM_PACKAGES_FILE="${REPO_DIR}/system-packages.txt"
 INSTALL_PACKAGES_SCRIPT="${REPO_DIR}/scripts/install_system_packages.sh"
 REPAIR_DEVICE_JSON_SCRIPT="${REPO_DIR}/scripts/repair_device_json.sh"
 KERNEL_ROLLBACK_SCRIPT="${REPO_DIR}/scripts/rollback_rpi_kernel_6_12.sh"
+UPGRADE_STATE_PATH="/run/dartsnut/upgrade_in_progress"
+UPGRADE_STATE_MANAGED="${DARTSNUT_UPGRADE_STATE_MANAGED:-0}"
+
+set_upgrade_in_progress() {
+    local value="$1"
+    local state_dir
+    local temporary_path
+    state_dir="$(dirname "${UPGRADE_STATE_PATH}")"
+    temporary_path="${state_dir}/.upgrade_in_progress.$$"
+    sudo mkdir -p "${state_dir}" || return 1
+    printf '%s\n' "${value}" | sudo tee "${temporary_path}" >/dev/null || return 1
+    sudo mv -f "${temporary_path}" "${UPGRADE_STATE_PATH}" || return 1
+}
+
+if [ "${UPGRADE_STATE_MANAGED}" != "1" ]; then
+    if ! set_upgrade_in_progress 1; then
+        echo "Unable to publish firmware upgrade state" >&2
+        exit 1
+    fi
+    trap 'status=$?; trap - EXIT; set_upgrade_in_progress 0; exit "${status}"' EXIT
+fi
 
 # shellcheck source=scripts/uv_env.sh
 source "${UV_ENV_SCRIPT}"
@@ -195,6 +216,12 @@ if [ "${DARTSNUT_UPDATE_DEFER_TERMINAL_ACTIONS:-0}" = "1" ]; then
     echo "Terminal update actions deferred; caller will handle kernel rollback and service restarts."
     exit 0
 fi
+
+if ! set_upgrade_in_progress 0; then
+    echo "Unable to clear firmware upgrade state; refusing terminal restart" >&2
+    exit 1
+fi
+trap - EXIT
 
 echo "== Final kernel compatibility check =="
 
