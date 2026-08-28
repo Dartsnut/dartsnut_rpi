@@ -6,6 +6,7 @@ import shutil
 import hashlib
 import requests
 import threading
+import uuid
 from python_websocket.error_handler import (
     ErrorCode,
     handle_exception,
@@ -131,6 +132,71 @@ def _is_download_cancel_requested(game_id):
     return game_id in _DOWNLOAD_CANCEL_REQUESTED
 
 
+def _default_widget_position(size) -> list[int] | None:
+    try:
+        key = (int(size[0]), int(size[1]))
+    except (IndexError, TypeError, ValueError):
+        return None
+    return {
+        (128, 128): [0, 0, 127, 127],
+        (64, 32): [0, 128, 63, 159],
+        (128, 64): [0, 0, 127, 63],
+    }.get(key)
+
+
+def _maybe_add_sideloaded_widget_page(app_id: str) -> None:
+    """Add newly uploaded widget to a default page based on conf.json size."""
+    app_path = _apps_path(app_id)
+    if not os.path.isdir(app_path) or not os.path.isfile(os.path.join(app_path, "main.py")):
+        return
+    metadata = resolve_app_metadata(app_id)
+    if metadata.get("type") != "widget":
+        return
+    conf_path = os.path.join(app_path, "conf.json")
+    try:
+        with open(conf_path, encoding="utf-8") as f:
+            conf = json.load(f)
+        size = conf.get("size")
+        if not isinstance(size, list) or len(size) != 2:
+            return
+    except (OSError, ValueError, TypeError, json.JSONDecodeError):
+        return
+
+    position = _default_widget_position(size)
+    if position is None:
+        _log.warning("sideload widget %s has unsupported size=%s", app_id, size)
+        return
+
+    service = get_machine_state_service()
+    if service is None:
+        return
+    try:
+        root_conf_path = _apps_path("conf.json")
+        with open(root_conf_path, encoding="utf-8") as f:
+            root_conf = json.load(f)
+        pages = root_conf.get("pages") if isinstance(root_conf, dict) else None
+        if not isinstance(pages, list):
+            pages = []
+        for page in pages:
+            for widget in page.get("widgets", []) if isinstance(page, dict) else []:
+                if isinstance(widget, dict) and widget.get("id") == app_id:
+                    return
+        pages.append(
+            {
+                "uuid": str(uuid.uuid4()),
+                "title": str(conf.get("name") or metadata.get("name") or app_id),
+                "duration": "60",
+                "combination": "0",
+                "enabled": True,
+                "widgets": [{"id": app_id, "position": position, "fields": {}}],
+            }
+        )
+        service.set_pages(pages)
+        _log.info("sideload widget %s added at default position=%s", app_id, position)
+    except Exception as exc:
+        _log.warning("sideload widget %s page setup failed: %s", app_id, exc)
+
+
 def _mark_download_canceled(game_id):
     _set_download_progress(game_id, status="canceled", error=None)
     _DOWNLOAD_CANCEL_REQUESTED.discard(game_id)
@@ -206,6 +272,10 @@ def receive_file(websocket, data):
         # Save the file locally
         with open(full_save_path, "wb") as file:
             file.write(file_data)
+
+        parts = file_name.replace("\\", "/").split("/")
+        if len(parts) >= 2 and parts[0] not in ("", ".", ".."):
+            _maybe_add_sideloaded_widget_page(parts[0])
 
         # If we just wrote the root apps/conf.json, let MachineStateService own pages
         # and ensure timestamp + remote sync happen through the service.
