@@ -200,3 +200,60 @@ def test_build_default_registry_smoke():
     reg = build_default_websocket_registry()
     assert reg.file_ops is not None
     assert reg.device_ops is not None
+
+
+def test_sideload_capabilities_routes_to_local_session_manager():
+    sent = []
+
+    class Manager:
+        @staticmethod
+        def capabilities():
+            return {"action": "sideload_capabilities", "protocol_version": 1}
+
+    async def send_response(req_id, data):
+        sent.append((req_id, data))
+
+    asyncio.run(
+        handle_action_message(
+            websocket=object(),
+            message={"action": "sideload_capabilities", "req_id": 22},
+            registry=_registry([]),
+            endpoint_config=WebsocketEndpointConfig(sideload_manager=Manager()),
+            send_response=send_response,
+        )
+    )
+
+    assert sent == [(22, {"action": "sideload_capabilities", "protocol_version": 1})]
+
+
+def test_sideload_upload_decodes_payload_without_using_legacy_file_ops():
+    received = []
+    sent = []
+
+    class Manager:
+        def upload_file(self, session_id, app_id, path, data):
+            received.append((session_id, app_id, path, data))
+            return {"action": "sideload_upload", "message": "Success"}
+
+    async def send_response(req_id, data):
+        sent.append((req_id, data))
+
+    asyncio.run(
+        handle_action_message(
+            websocket=object(),
+            message={
+                "action": "sideload_upload",
+                "req_id": 23,
+                "session_id": "session-1",
+                "app_id": "demo",
+                "relative_path": "main.py",
+                "file_data": "cHJpbnQoJ29rJykK",
+            },
+            registry=_registry([]),
+            endpoint_config=WebsocketEndpointConfig(sideload_manager=Manager()),
+            send_response=send_response,
+        )
+    )
+
+    assert received == [("session-1", "demo", "main.py", b"print('ok')\n")]
+    assert sent[0][1]["message"] == "Success"

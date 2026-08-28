@@ -315,6 +315,11 @@ def run_main_loop(
             except Exception as e:
                 _log.debug("Error writing UI state snapshot: %s", e)
 
+            sideload_manager = getattr(ctx, "sideload_manager", None)
+            if sideload_manager is not None and sideload_manager.is_active():
+                sideload_manager.render(ctx.display)
+                continue
+
             if ctx.locate_device_intv:
                 ctx.display.update_frame_buffer(assets.identify_image)
                 ctx.locate_device_intv -= 1

@@ -242,6 +242,37 @@ def ensure_app_venv(app_id: str, *, force: bool = False) -> bool:
         return False
 
 
+def ensure_sideload_app_venv(app_path: str, app_type: str) -> bool:
+    """Prepare a local sideload app without requiring backend metadata."""
+    if not app_path or app_type not in ("game", "widget"):
+        return False
+    main_py = os.path.join(app_path, "main.py")
+    if not os.path.isfile(main_py):
+        return False
+    python_path = os.path.join(app_path, ".venv", "bin", "python")
+    started = time.monotonic()
+    try:
+        pyproject = os.path.join(app_path, "pyproject.toml")
+        if not os.path.isfile(pyproject):
+            shutil.copy2(_template_path(app_type), pyproject)
+        venv_path = os.path.join(app_path, ".venv")
+        if os.path.exists(venv_path) and not os.path.isfile(python_path):
+            shutil.rmtree(venv_path)
+        _run_uv_sync_command(app_path)
+        ready = os.path.isfile(python_path)
+        if ready:
+            _log.info(
+                "ensure_sideload_app_venv: ready app=%s type=%s elapsed=%.1fs",
+                os.path.basename(app_path),
+                app_type,
+                time.monotonic() - started,
+            )
+        return ready
+    except Exception as exc:
+        _log.error("ensure_sideload_app_venv: failed app=%s: %s", app_path, exc)
+        return False
+
+
 def infer_app_id_from_tarball(tar_path: str) -> str | None:
     """Return top-level directory name from a .tar.gz (expected app id)."""
     try:

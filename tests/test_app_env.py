@@ -491,3 +491,21 @@ def test_ensure_app_venv_after_extract_uses_url(monkeypatch, tmp_path):
     )
     assert app_env.ensure_app_venv_after_extract(None, url="https://x/y/mywidget.tar.gz")
     assert ensured == ["mywidget"]
+
+
+def test_ensure_sideload_venv_does_not_require_backend_metadata(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    app_dir = tmp_path / "apps" / "local-widget"
+    app_dir.mkdir(parents=True)
+    (app_dir / "main.py").write_text("pass\n", encoding="utf-8")
+
+    def fake_sync(_app_id):
+        python = app_dir / ".venv" / "bin" / "python"
+        python.parent.mkdir(parents=True)
+        python.write_text("", encoding="utf-8")
+
+    monkeypatch.setattr(app_env, "_run_uv_sync_command", lambda _path: fake_sync(None))
+
+    assert app_env.ensure_sideload_app_venv(str(app_dir), "widget") is True
+    assert (app_dir / "pyproject.toml").is_file()
+    assert not (app_dir / ".dartsnut_backend.json").exists()
