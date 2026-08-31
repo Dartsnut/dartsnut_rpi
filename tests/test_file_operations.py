@@ -56,6 +56,59 @@ def test_receive_and_send_file_round_trip(tmp_path, monkeypatch):
     assert base64.b64decode(send["file_data"]) == b"hello"
 
 
+def test_sideload_widget_adds_page_at_default_position(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    app_dir = tmp_path / "apps" / "clock"
+    app_dir.mkdir(parents=True)
+    (app_dir / "main.py").write_text("pass\n", encoding="utf-8")
+    (app_dir / "conf.json").write_text(
+        json.dumps({"size": [128, 64], "fields": []}), encoding="utf-8"
+    )
+    (tmp_path / "apps" / "conf.json").write_text(
+        json.dumps({"pages": []}), encoding="utf-8"
+    )
+
+    calls = []
+    service = type("Service", (), {"set_pages": lambda self, pages: calls.append(pages)})()
+    monkeypatch.setattr(fops, "get_machine_state_service", lambda: service)
+
+    fops._maybe_add_sideloaded_widget_page("clock")
+
+    widget = calls[0][0]["widgets"][0]
+    assert widget == {"id": "clock", "position": [0, 0, 127, 63], "fields": {}}
+
+
+def test_sideload_widget_default_position_mapping():
+    assert fops._default_widget_position([128, 128]) == [0, 0, 127, 127]
+    assert fops._default_widget_position([64, 32]) == [0, 128, 63, 159]
+    assert fops._default_widget_position([128, 64]) == [0, 0, 127, 63]
+    assert fops._default_widget_position([32, 32]) is None
+
+
+def test_sideload_widget_default_positions_and_duplicate_guard(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    app_dir = tmp_path / "apps" / "mini"
+    app_dir.mkdir(parents=True)
+    (app_dir / "main.py").write_text("pass\n", encoding="utf-8")
+    (app_dir / "conf.json").write_text(
+        json.dumps({"size": [64, 32], "fields": []}), encoding="utf-8"
+    )
+    existing = {
+        "uuid": "existing",
+        "widgets": [{"id": "mini", "position": [0, 128, 63, 159], "fields": {}}],
+    }
+    (tmp_path / "apps" / "conf.json").write_text(
+        json.dumps({"pages": [existing]}), encoding="utf-8"
+    )
+    calls = []
+    service = type("Service", (), {"set_pages": lambda self, pages: calls.append(pages)})()
+    monkeypatch.setattr(fops, "get_machine_state_service", lambda: service)
+
+    fops._maybe_add_sideloaded_widget_page("mini")
+
+    assert calls == []
+
+
 def test_get_file_md5_and_remove_directory_missing(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     (tmp_path / "apps").mkdir()
