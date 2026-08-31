@@ -59,6 +59,7 @@ class _Session:
     emit: Callable[[dict[str, Any]], None] | None = None
     closed: bool = False
     reader_threads: list[threading.Thread] = field(default_factory=list)
+    params: dict[str, Any] = field(default_factory=dict)
 
 
 class SideloadSessionManager:
@@ -228,6 +229,7 @@ class SideloadSessionManager:
             now,
             data_store,
             emit=emit,
+            params=params if isinstance(params, dict) else {},
         )
         with self._lock:
             self._active = session
@@ -249,6 +251,57 @@ class SideloadSessionManager:
             "position": list(SUPPORTED_PLACEMENTS[resolved_size]),
             "capabilities": self.capabilities(),
         }
+
+    def update_params(self, session_id: Any, params: Any = None) -> dict:
+        """Restart active staged app with new params; never re-upload files."""
+        with self._start_lock:
+            session = self._require_active(session_id)
+            next_params = params if isinstance(params, dict) else {}
+            old_process = session.process
+            if old_process.poll() is None:
+                terminate_process_group(old_process.pid)
+                try:
+                    old_process.wait(timeout=2)
+                except Exception:
+                    pass
+            try:
+                session.shm.close()
+                session.shm.unlink()
+            except FileNotFoundError:
+                pass
+            shm_name = f"dartsnut_sideload_{session.session_id.replace('-', '_')}"
+            shm = self._shm_factory(
+                name=shm_name,
+                create=True,
+                size=1 + session.size[0] * session.size[1] * 3,
+            )
+            shm.buf[0] = 1
+            command = [os.path.join(self._session_app_path(session.session_id, session.app_id), ".venv", "bin", "python"), "main.py"]
+            command.extend(["--params", json.dumps(next_params)])
+            command.extend(["--shm", shm_name, "--data-store", session.data_store])
+            process = self._popen(
+                command,
+                cwd=self._session_app_path(session.session_id, session.app_id),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                bufsize=1,
+                **subprocess_launch_kwargs(),
+            )
+            with self._lock:
+                session.shm = shm
+                session.process = process
+                session.params = next_params
+                session.last_heartbeat = self._monotonic()
+            self._start_process_observers(session)
+            return {
+                "action": "sideload_update_params",
+                "message": "Success",
+                "session_id": session.session_id,
+                "app_id": session.app_id,
+                "size": list(session.size),
+                "position": list(SUPPORTED_PLACEMENTS[session.size]),
+            }
 
     def heartbeat(self, session_id: Any) -> dict:
         session = self._require_active(session_id)
@@ -388,7 +441,7 @@ class SideloadSessionManager:
                 )
                 session.reader_threads.append(reader)
                 reader.start()
-        threading.Thread(target=self._watch_process, args=(session,), daemon=True).start()
+        threading.Thread(target=self._watch_process, args=(session, session.process), daemon=True).start()
 
     def _read_logs(self, session: _Session, stream_name: str, stream: Any) -> None:
         try:
@@ -410,10 +463,10 @@ class SideloadSessionManager:
             except Exception:
                 pass
 
-    def _watch_process(self, session: _Session) -> None:
-        exit_code = session.process.wait()
+    def _watch_process(self, session: _Session, process: Any) -> None:
+        exit_code = process.wait()
         with self._lock:
-            active = self._active is session and not session.closed
+            active = self._active is session and session.process is process and not session.closed
         if active:
             self._finish(session, reason="process_exited", exit_code=exit_code)
 

@@ -19,6 +19,7 @@ SIDELOAD_ACTIONS = {
     "sideload_stop",
     "sideload_logs",
     "sideload_frame",
+    "sideload_update_params",
 }
 
 
@@ -88,6 +89,12 @@ async def try_handle_sideload_actions(
                 manager.frame,
                 message.get("session_id"),
                 raw=bool(message.get("raw", False)),
+            )
+        elif action == "sideload_update_params":
+            result = await asyncio.to_thread(
+                manager.update_params,
+                message.get("session_id"),
+                message.get("params"),
             )
         else:
             emit = _event_emitter(asyncio.get_running_loop(), send_response)
