@@ -274,13 +274,18 @@ def run_action() -> Callable[..., dict[str, Any]]:
 
 @pytest.fixture()
 def remote_config_harness(
-    app_ctx: AppContext, machine_state: FakeMachineStateService
+    workspace: Path,
+    app_ctx: AppContext,
+    machine_state: FakeMachineStateService,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> dict[str, Any]:
     events: dict[str, Any] = {
         "reload_called": False,
         "published": [],
         "status_updates": [],
         "ensure_download_calls": [],
+        "download_auto_complete": True,
+        "download_callbacks": {},
         "cancel_download_calls": [],
         "ensure_download_result": True,
         "all_ready_requests": 0,
@@ -295,6 +300,25 @@ def remote_config_harness(
 
         events["remove_local_game_calls"].append(gid)
         return remove_local_game_folder(gid)
+
+    def _download_game_async(
+        gid: str,
+        ver: str,
+        on_success=None,
+        on_failure=None,
+    ) -> bool:
+        events["ensure_download_calls"].append((gid, ver))
+        events["download_callbacks"][gid] = (on_success, on_failure)
+        if not events["download_auto_complete"]:
+            return True
+        if events["ensure_download_result"]:
+            if on_success is not None:
+                on_success(gid)
+        elif on_failure is not None:
+            on_failure(gid, "Download failed")
+        return True
+
+    monkeypatch.setattr("game_lifecycle.download_game_async", _download_game_async)
 
     deps = RemoteDeviceConfigDependencies(
         app_ctx=app_ctx,
@@ -366,7 +390,8 @@ class FakeAssets:
 
 
 @pytest.fixture()
-def game_sim_harness(fake_remote_sync):
+def game_sim_harness(fake_remote_sync, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr("states.game.is_pixelboard_device", lambda: False)
     transitions: list[str] = []
     widget_terminated: list[bool] = []
     game_terminated: list[str] = []

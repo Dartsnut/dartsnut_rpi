@@ -28,6 +28,7 @@ def _make_conf(tmp_path, name, preview=None, game_id=None, community_id=None):
     if preview is not None:
         conf["preview"] = preview
     (app_dir / "conf.json").write_text(json.dumps(conf))
+    (app_dir / "main.py").write_text("", encoding="utf-8")
     return conf
 
 
@@ -137,6 +138,7 @@ def test_missing_metadata_uses_folder_name_for_backend_preview(tmp_path):
     app_dir.mkdir(parents=True)
     conf = {"type": "game", "name": "My Game"}  # no id, no community_id
     (app_dir / "conf.json").write_text(json.dumps(conf))
+    (app_dir / "main.py").write_text("", encoding="utf-8")
 
     mock_cache = MagicMock()
     mock_cache.get_cached_preview.return_value = None

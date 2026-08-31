@@ -74,6 +74,7 @@ ALLOWLIST=(
   services/dartsnut_watchdog.service
   services/dartsnut_update_repair.service
   services/99-dartsnut-tcp.conf
+  services/dartsnut.conf
   services/logo.ppm
   bridge
   watchdog
@@ -81,6 +82,7 @@ ALLOWLIST=(
   uv.lock
   system-packages.txt
   scripts
+  upgrade_state.py
 )
 
 # Top-level folders intentionally stripped from release commits. Dry-run warnings
@@ -92,6 +94,17 @@ STRIPPED_RELEASE_FOLDERS=(
   supabase
   supabase_bridge
   tests
+)
+
+# Top-level documentation and developer metadata intentionally excluded from
+# the minimal device release tree.
+STRIPPED_RELEASE_FILES=(
+  CHANGELOG.md
+  CHANGELOG.zh-CN.md
+  ERROR_CODES.md
+  ERROR_MESSAGES.md
+  pytest.ini
+  skills-lock.json
 )
 
 DRY_RUN="${DRY_RUN:-0}"
@@ -146,7 +159,7 @@ parse_args() {
 }
 
 require_clean_tree() {
-  if ! git diff --quiet || ! git diff --cached --quiet; then
+  if [[ -n "$(git status --porcelain --untracked-files=all)" ]]; then
     fail "working tree must be clean before running"
   fi
 }
@@ -248,6 +261,11 @@ is_allowlisted_path() {
 is_always_stripped_release_path() {
   local path="$1"
   local stripped
+  for stripped in "${STRIPPED_RELEASE_FILES[@]}"; do
+    if [[ "${path}" == "${stripped}" ]]; then
+      return 0
+    fi
+  done
   for stripped in "${STRIPPED_RELEASE_FOLDERS[@]}"; do
     if [[ "${path}" == "${stripped}/"* ]]; then
       return 0

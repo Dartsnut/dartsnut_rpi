@@ -115,7 +115,7 @@ def test_remote_config_game_install_requests_download_then_ready(remote_config_h
     )
 
     assert events["ensure_download_calls"] == [("g-install", "1.2.3")]
-    assert events["status_updates"] == [("g-install", "downloading"), ("g-install", "ready")]
+    assert events["status_updates"] == [("g-install", "ready")]
 
 
 @pytest.mark.integration
@@ -151,6 +151,7 @@ def test_remote_config_game_removed_during_download_cancels_and_no_readd(remote_
     apply = remote_config_harness["apply"]
     events = remote_config_harness["events"]
     events["ensure_download_result"] = False
+    events["download_auto_complete"] = False
 
     apply(
         {
@@ -167,7 +168,7 @@ def test_remote_config_game_removed_during_download_cancels_and_no_readd(remote_
 
     assert events["ensure_download_calls"] == [("g-cancel", "2.0.0")]
     assert events["cancel_download_calls"] == ["g-cancel"]
-    assert events["status_updates"] == [("g-cancel", "downloading")]
+    assert events["status_updates"] == []
     assert runtime.remote_downloading_game_ids == set()
 
 
@@ -245,9 +246,25 @@ def test_remote_apply_then_refresh_syncs_menu_game_list(
         "game_lifecycle._load_user_data",
         lambda: {"game_playtimes": {}},
     )
+    monkeypatch.setattr(
+        "game_lifecycle._preview_cache",
+        type(
+            "Cache",
+            (),
+            {
+                "get_cached_preview": lambda self, _gid: [bytearray(128 * 160 * 3)],
+                "is_cache_expired": lambda self, _gid: False,
+            },
+        )(),
+    )
+    monkeypatch.setattr(
+        "game_lifecycle._validation_worker",
+        type("Worker", (), {"submit": lambda *args, **kwargs: None})(),
+    )
     for gid, name in (("g1", "B"), ("g2", "A")):
         d = Path("apps") / gid
         d.mkdir(parents=True, exist_ok=True)
+        (d / "main.py").write_text("", encoding="utf-8")
         (d / "conf.json").write_text(
             json.dumps(
                 {"id": gid, "name": name, "type": "game", "version": "1.0.0"}
@@ -276,6 +293,7 @@ def test_remote_apply_then_refresh_syncs_menu_game_list(
         events["ensure_download_calls"].append((gid, ver))
         d = Path("apps") / gid
         d.mkdir(parents=True, exist_ok=True)
+        (d / "main.py").write_text("", encoding="utf-8")
         (d / "conf.json").write_text(
             json.dumps(
                 {"id": gid, "name": gid.upper(), "type": "game", "version": ver or "1.0.0"}
@@ -283,6 +301,16 @@ def test_remote_apply_then_refresh_syncs_menu_game_list(
             encoding="utf-8",
         )
         return True
+
+    def _download_game_async(gid, ver, on_success=None, on_failure=None):
+        if _ensure_game_downloaded(gid, ver):
+            if on_success is not None:
+                on_success(gid)
+        elif on_failure is not None:
+            on_failure(gid, "Download failed")
+        return True
+
+    monkeypatch.setattr("game_lifecycle.download_game_async", _download_game_async)
 
     def _remove_local_game(gid):
         from game_lifecycle import remove_local_game_folder

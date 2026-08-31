@@ -28,7 +28,7 @@ def commit_all(repo: Path, message: str) -> None:
     run_git(repo, "commit", "-m", message)
 
 
-def test_dry_run_ignores_always_stripped_folders(tmp_path: Path) -> None:
+def test_dry_run_ignores_always_stripped_paths(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     repo.mkdir()
     run_git(repo, "init", "-b", "master")
@@ -44,6 +44,12 @@ def test_dry_run_ignores_always_stripped_folders(tmp_path: Path) -> None:
     run_git(repo, "update-ref", "refs/remotes/origin/release", "release")
 
     for ignored_path in (
+        "CHANGELOG.md",
+        "CHANGELOG.zh-CN.md",
+        "ERROR_CODES.md",
+        "ERROR_MESSAGES.md",
+        "pytest.ini",
+        "skills-lock.json",
         "docs/release.md",
         "openspec/spec.md",
         "dev_scripts/dev_only.sh",
@@ -67,6 +73,12 @@ def test_dry_run_ignores_always_stripped_folders(tmp_path: Path) -> None:
 
     assert "unexpected_device_file.py" in result.stderr
     for ignored_path in (
+        "CHANGELOG.md",
+        "CHANGELOG.zh-CN.md",
+        "ERROR_CODES.md",
+        "ERROR_MESSAGES.md",
+        "pytest.ini",
+        "skills-lock.json",
         "docs/release.md",
         "openspec/spec.md",
         "dev_scripts/dev_only.sh",
@@ -76,3 +88,32 @@ def test_dry_run_ignores_always_stripped_folders(tmp_path: Path) -> None:
         "tests/test_release.py",
     ):
         assert ignored_path not in result.stderr
+
+
+def test_release_rejects_untracked_files(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    run_git(repo, "init", "-b", "master")
+    run_git(repo, "config", "user.email", "test@example.com")
+    run_git(repo, "config", "user.name", "Test User")
+
+    dev_scripts_dir = repo / "dev_scripts"
+    dev_scripts_dir.mkdir()
+    shutil.copy2(SCRIPT, dev_scripts_dir / "release_squash_merge.sh")
+    write_file(repo / "README.md")
+    commit_all(repo, "initial")
+    run_git(repo, "branch", "release")
+    run_git(repo, "update-ref", "refs/remotes/origin/release", "release")
+
+    write_file(repo / "runtime" / "local_debug.py")
+    result = subprocess.run(
+        ["bash", "dev_scripts/release_squash_merge.sh", "v1.2.3"],
+        cwd=repo,
+        env={**os.environ, "SKIP_GIT_FETCH": "1"},
+        check=False,
+        text=True,
+        capture_output=True,
+    )
+
+    assert result.returncode != 0
+    assert "working tree must be clean before running" in result.stderr

@@ -67,6 +67,7 @@ def test_build_initial_state_games_match_sync_visible_local_catalog(
     for game_id, version in expected_games.items():
         game_dir = tmp_path / "apps" / game_id
         game_dir.mkdir(parents=True)
+        (game_dir / "main.py").write_text("", encoding="utf-8")
         (game_dir / "conf.json").write_text(
             json.dumps(
                 {

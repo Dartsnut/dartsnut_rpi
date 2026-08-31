@@ -1033,6 +1033,7 @@ def _game_ctx():
 def _write_local_game(tmp_path, game_id, version="1.0.0"):
     game_dir = tmp_path / "apps" / game_id
     game_dir.mkdir(parents=True, exist_ok=True)
+    (game_dir / "main.py").write_text("", encoding="utf-8")
     (game_dir / "conf.json").write_text(
         json.dumps({"id": game_id, "type": "game", "version": version}),
         encoding="utf-8",
@@ -1047,6 +1048,18 @@ def _record_download_and_create_game(tmp_path, calls):
         return True
 
     return _ensure
+
+
+def _stub_async_download(monkeypatch, ensure):
+    def _download(gid, ver, on_success=None, on_failure=None):
+        if ensure(gid, ver):
+            if on_success is not None:
+                on_success(gid)
+        elif on_failure is not None:
+            on_failure(gid, "Download failed")
+        return True
+
+    monkeypatch.setattr(gl, "download_game_async", _download)
 
 
 def test_apply_game_playing_requests_launch():
@@ -1512,7 +1525,7 @@ def test_gate_playing_publishes_once_then_closes(tmp_path, monkeypatch):
 
 def test_gate_does_not_rearm_on_second_apply(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    os.makedirs("apps/g1", exist_ok=True)
+    _write_local_game(tmp_path, "g1")
     game_ctx = _game_ctx()
     published = []
 
@@ -1555,6 +1568,8 @@ def test_startup_recovers_missing_ready_games_by_scheduling_download(tmp_path, m
     ble = MagicMock()
     download_calls = []
     published = []
+    ensure = _record_download_and_create_game(tmp_path, download_calls)
+    _stub_async_download(monkeypatch, ensure)
 
     deps = RemoteDeviceConfigDependencies(
         app_ctx=game_ctx,
@@ -1564,7 +1579,7 @@ def test_startup_recovers_missing_ready_games_by_scheduling_download(tmp_path, m
         request_set_game_status=lambda *_a: None,
         set_time_zone=lambda _tz: None,
         term_game_process=lambda _g: None,
-        ensure_game_downloaded=_record_download_and_create_game(tmp_path, download_calls),
+        ensure_game_downloaded=ensure,
         cancel_game_download=lambda _gid: None,
         local_game_version_matches=lambda *_a: False,
         perform_update=lambda: {},
@@ -1595,6 +1610,8 @@ def test_startup_missing_ready_recovery_runs_only_once(tmp_path, monkeypatch):
     svc = MagicMock()
     ble = MagicMock()
     download_calls = []
+    ensure = _record_download_and_create_game(tmp_path, download_calls)
+    _stub_async_download(monkeypatch, ensure)
 
     deps = RemoteDeviceConfigDependencies(
         app_ctx=game_ctx,
@@ -1604,7 +1621,7 @@ def test_startup_missing_ready_recovery_runs_only_once(tmp_path, monkeypatch):
         request_set_game_status=lambda *_a: None,
         set_time_zone=lambda _tz: None,
         term_game_process=lambda _g: None,
-        ensure_game_downloaded=_record_download_and_create_game(tmp_path, download_calls),
+        ensure_game_downloaded=ensure,
         cancel_game_download=lambda _gid: None,
         local_game_version_matches=lambda *_a: False,
         perform_update=lambda: {},
@@ -1637,7 +1654,11 @@ def test_startup_missing_ready_recovery_retries_after_failed_download(
 
     def _ensure(gid, ver):
         attempts["n"] += 1
+        if attempts["n"] >= 2:
+            _write_local_game(tmp_path, gid, ver or "1.0.0")
         return attempts["n"] >= 2
+
+    _stub_async_download(monkeypatch, _ensure)
 
     deps = RemoteDeviceConfigDependencies(
         app_ctx=game_ctx,
@@ -1662,7 +1683,7 @@ def test_startup_missing_ready_recovery_retries_after_failed_download(
 
     applier.apply({"games": [{"id": "g1", "status": "ready", "version": "1"}]})
     assert attempts["n"] == 1
-    assert rt.startup_missing_ready_games_recovery_done is False
+    assert rt.startup_missing_ready_games_recovery_done is True
     assert published == [
         {"games": [{"id": "g1", "version": "1", "status": "downloading"}]},
     ]
@@ -1687,6 +1708,9 @@ def test_startup_recovery_downloads_playing_game_missing_after_settlement(
     game_ctx = _game_ctx()
     download_calls = []
     published = []
+    ensure = _record_download_and_create_game(tmp_path, download_calls)
+    _stub_async_download(monkeypatch, ensure)
+    _write_local_game(tmp_path, "chess", "1.0.0")
 
     rt = RemoteConfigRuntimeState()
     rt.awaiting_games_ready_confirmation = True
@@ -1695,7 +1719,7 @@ def test_startup_recovery_downloads_playing_game_missing_after_settlement(
             game_ctx,
             MagicMock(),
             MagicMock(),
-            ensure=_record_download_and_create_game(tmp_path, download_calls),
+            ensure=ensure,
             publish=lambda p: published.append(dict(p)),
         ),
         rt,
@@ -1723,6 +1747,8 @@ def test_startup_missing_ready_recovery_runs_on_settlement_snapshot(tmp_path, mo
 
     game_ctx = _game_ctx()
     download_calls = []
+    ensure = _record_download_and_create_game(tmp_path, download_calls)
+    _stub_async_download(monkeypatch, ensure)
 
     rt = RemoteConfigRuntimeState()
     rt.awaiting_games_ready_confirmation = True
@@ -1731,7 +1757,7 @@ def test_startup_missing_ready_recovery_runs_on_settlement_snapshot(tmp_path, mo
             game_ctx,
             MagicMock(),
             MagicMock(),
-            ensure=_record_download_and_create_game(tmp_path, download_calls),
+            ensure=ensure,
         ),
         rt,
     )
@@ -1757,6 +1783,8 @@ def test_startup_missing_ready_recovery_runs_on_gate_confirmation_snapshot(
     svc = MagicMock()
     ble = MagicMock()
     download_calls = []
+    ensure = _record_download_and_create_game(tmp_path, download_calls)
+    _stub_async_download(monkeypatch, ensure)
 
     deps = RemoteDeviceConfigDependencies(
         app_ctx=game_ctx,
@@ -1766,7 +1794,7 @@ def test_startup_missing_ready_recovery_runs_on_gate_confirmation_snapshot(
         request_set_game_status=lambda *_a: None,
         set_time_zone=lambda _tz: None,
         term_game_process=lambda _g: None,
-        ensure_game_downloaded=_record_download_and_create_game(tmp_path, download_calls),
+        ensure_game_downloaded=ensure,
         cancel_game_download=lambda _gid: None,
         local_game_version_matches=lambda *_a: False,
         perform_update=lambda: {},
@@ -1808,6 +1836,8 @@ def test_startup_missing_ready_recovery_confirms_when_timestamps_missing(
     svc = MagicMock()
     ble = MagicMock()
     download_calls = []
+    ensure = _record_download_and_create_game(tmp_path, download_calls)
+    _stub_async_download(monkeypatch, ensure)
 
     deps = RemoteDeviceConfigDependencies(
         app_ctx=game_ctx,
@@ -1817,7 +1847,7 @@ def test_startup_missing_ready_recovery_confirms_when_timestamps_missing(
         request_set_game_status=lambda *_a: None,
         set_time_zone=lambda _tz: None,
         term_game_process=lambda _g: None,
-        ensure_game_downloaded=_record_download_and_create_game(tmp_path, download_calls),
+        ensure_game_downloaded=ensure,
         cancel_game_download=lambda _gid: None,
         local_game_version_matches=lambda *_a: False,
         perform_update=lambda: {},

@@ -194,6 +194,7 @@ def test_load_game_list_uses_backend_metadata_and_ignores_packaged_preview(monke
     monkeypatch.chdir(tmp_path)
     app_dir = tmp_path / "apps" / "chess"
     app_dir.mkdir(parents=True)
+    (app_dir / "main.py").write_text("", encoding="utf-8")
 
     img = Image.new("RGB", (8, 8), (255, 0, 0))
     buf = io.BytesIO()
@@ -236,6 +237,7 @@ def test_load_game_list_bad_preview_still_includes_game_and_summary(monkeypatch,
     monkeypatch.chdir(tmp_path)
     app_dir = tmp_path / "apps" / "dart_checker"
     app_dir.mkdir(parents=True)
+    (app_dir / "main.py").write_text("", encoding="utf-8")
     (app_dir / "conf.json").write_text(
         json.dumps(
             {
@@ -289,6 +291,7 @@ def test_local_game_index_maps_valid_game_ids_to_folders(monkeypatch, tmp_path):
     for gid in ("local-a", "local-b"):
         app_dir = tmp_path / "apps" / gid
         app_dir.mkdir(parents=True)
+        (app_dir / "main.py").write_text("", encoding="utf-8")
         (app_dir / "conf.json").write_text(
             json.dumps({"id": f"packaged-{gid}", "name": gid, "type": "game", "version": "1.0.0"}),
             encoding="utf-8",
@@ -311,12 +314,14 @@ def test_remove_local_game_folder_deletes_only_indexed_game(monkeypatch, tmp_pat
     monkeypatch.chdir(tmp_path)
     game_dir = tmp_path / "apps" / "remove-me"
     game_dir.mkdir(parents=True)
+    (game_dir / "main.py").write_text("", encoding="utf-8")
     (game_dir / "conf.json").write_text(
         json.dumps({"id": "remove-me", "type": "game", "version": "1.0.0"}),
         encoding="utf-8",
     )
     other_dir = tmp_path / "apps" / "keep-me"
     other_dir.mkdir()
+    (other_dir / "main.py").write_text("", encoding="utf-8")
     (other_dir / "conf.json").write_text(
         json.dumps({"id": "keep-me", "type": "game", "version": "1.0.0"}),
         encoding="utf-8",

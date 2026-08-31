@@ -77,7 +77,7 @@ def test_ensure_game_downloaded_downloads_when_missing(monkeypatch):
                 }
             }
 
-    def _download_game_file(url, md5, game_id):
+    def _download_game_file(url, md5, game_id, metadata=None):
         calls["download"].append((url, md5, game_id))
         state["exists"] = True
         return True
@@ -109,7 +109,7 @@ def test_ensure_game_downloaded_syncs_pico8_after_download(monkeypatch):
                 }
             }
 
-    def _download_game_file(url, md5, game_id):
+    def _download_game_file(url, md5, game_id, metadata=None):
         calls["download"].append((url, md5, game_id))
         state["exists"] = True
         return True
@@ -201,7 +201,7 @@ def test_ensure_game_downloaded_redownloads_when_version_mismatch(monkeypatch):
                 }
             }
 
-    def _download_game_file(url, md5, game_id):
+    def _download_game_file(url, md5, game_id, metadata=None):
         calls["download"].append((url, md5, game_id))
         state["version"] = "2.0.0"
         return True
@@ -243,7 +243,7 @@ def test_ensure_game_downloaded_retries_info_fetch(monkeypatch):
             raise Exception("connection reset")
         return _Resp()
 
-    def _download_game_file(url, md5, game_id):
+    def _download_game_file(url, md5, game_id, metadata=None):
         calls["download"].append((url, md5, game_id))
         state["exists"] = True
         return True

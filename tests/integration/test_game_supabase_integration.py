@@ -98,6 +98,7 @@ def test_game_select_game_list_refreshes_after_remote_apply_and_refresh(
     )
     d = Path("apps") / "chess"
     d.mkdir(parents=True, exist_ok=True)
+    (d / "main.py").write_text("", encoding="utf-8")
     (d / "conf.json").write_text(
         json.dumps(
             {"id": "chess", "name": "Chess", "type": "game", "version": "1.0.0"}
@@ -181,7 +182,7 @@ def test_inbound_downloading_is_processed_even_with_existing_playing_entry(
         }
     )
 
-    assert ("pong", "downloading") in events["status_updates"]
+    assert ("pong", "ready") in events["status_updates"]
     assert ("pong", "2.0.0") in events["ensure_download_calls"]
 
 
@@ -248,7 +249,6 @@ def test_startup_settlement_closes_gate_on_first_snapshot(remote_config_harness)
 
     apply(
         {
-            "last_update_source": "supabase_bridge",
             "updated_at": "2026-03-31T10:00:02",
             "games": [{"id": "chess", "status": "playing", "version": "1.0.0"}],
         }
@@ -270,6 +270,14 @@ def test_startup_settlement_defers_download_on_first_snapshot(
     # Startup recovery skips games already present locally; keep pong off the ensure list.
     (workspace / "apps" / "pong").mkdir(parents=True)
     (workspace / "apps" / "chess").mkdir(parents=True)
+    for gid in ("pong", "chess"):
+        (workspace / "apps" / gid / "main.py").write_text("", encoding="utf-8")
+        (workspace / "apps" / gid / "conf.json").write_text(
+            json.dumps(
+                {"id": gid, "type": "game", "version": "1.1.0" if gid == "pong" else "1.0.0"}
+            ),
+            encoding="utf-8",
+        )
 
     apply(
         {
@@ -277,6 +285,7 @@ def test_startup_settlement_defers_download_on_first_snapshot(
             "updated_at": "2026-04-01T12:00:00",
             "games": [
                 {"id": "chess", "status": "playing", "version": "1.0.0"},
+                {"id": "pong", "status": "ready", "version": "1.1.0"},
             ],
         }
     )
@@ -286,7 +295,6 @@ def test_startup_settlement_defers_download_on_first_snapshot(
 
     apply(
         {
-            "last_update_source": "supabase_bridge",
             "updated_at": "2026-04-01T12:00:01",
             "games": [
                 {"id": "chess", "status": "downloading", "version": "2.0.0"},
@@ -295,4 +303,4 @@ def test_startup_settlement_defers_download_on_first_snapshot(
         }
     )
     assert events["ensure_download_calls"] == [("chess", "2.0.0")]
-    assert ("chess", "downloading") in events["status_updates"]
+    assert ("chess", "ready") in events["status_updates"]
