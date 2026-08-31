@@ -206,3 +206,53 @@ def test_rejects_stale_session_id(tmp_path, monkeypatch):
     else:
         raise AssertionError("stale session accepted")
     manager.stop("session-1")
+
+
+def test_update_params_keeps_staged_files_and_active_session(tmp_path, monkeypatch):
+    app = tmp_path / "apps" / ".sideload" / "session-1" / "demo"
+    app.mkdir(parents=True)
+    main_path = app / "main.py"
+    main_path.write_text("pass\n", encoding="utf-8")
+    (app / ".venv" / "bin").mkdir(parents=True)
+    processes = [FakeProcess(), FakeProcess()]
+    commands = []
+    factory = FakeShmFactory()
+    callbacks = []
+
+    def popen(command, **_kwargs):
+        commands.append(command)
+        return processes[len(commands) - 1]
+
+    def terminate(pid):
+        for process in processes:
+            if process.pid == pid and process.poll() is None:
+                process.exit()
+                return
+
+    processes[1].pid = 4243
+    monkeypatch.setattr("runtime.sideload_session.terminate_process_group", terminate)
+    manager = SideloadSessionManager(
+        apps_dir=str(tmp_path / "apps"),
+        shm_factory=factory,
+        popen=popen,
+        ensure_venv=lambda _app_path, _app_type: True,
+        suspend_production=lambda: callbacks.append("suspend"),
+        restore_production=lambda: callbacks.append("restore"),
+        start_watchdog=False,
+    )
+    manager.start(session_id="session-1", app_id="demo", size=[64, 32])
+
+    result = manager.update_params("session-1", {"label": "updated"})
+
+    assert result["message"] == "Success"
+    assert main_path.is_file()
+    assert manager.is_active() is True
+    assert manager.logs("session-1")["running"] is True
+    assert callbacks == ["suspend"]
+    assert json.loads(commands[1][commands[1].index("--params") + 1]) == {
+        "label": "updated"
+    }
+
+    manager.stop("session-1")
+    assert callbacks == ["suspend", "restore"]
+    assert not factory.items

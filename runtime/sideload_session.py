@@ -60,6 +60,7 @@ class _Session:
     closed: bool = False
     reader_threads: list[threading.Thread] = field(default_factory=list)
     params: dict[str, Any] = field(default_factory=dict)
+    process_generation: int = 0
 
 
 class SideloadSessionManager:
@@ -257,7 +258,10 @@ class SideloadSessionManager:
         with self._start_lock:
             session = self._require_active(session_id)
             next_params = params if isinstance(params, dict) else {}
-            old_process = session.process
+            with self._lock:
+                old_process = session.process
+                old_shm = session.shm
+                session.process_generation += 1
             if old_process.poll() is None:
                 terminate_process_group(old_process.pid)
                 try:
@@ -265,29 +269,41 @@ class SideloadSessionManager:
                 except Exception:
                     pass
             try:
-                session.shm.close()
-                session.shm.unlink()
+                old_shm.close()
+                old_shm.unlink()
             except FileNotFoundError:
                 pass
             shm_name = f"dartsnut_sideload_{session.session_id.replace('-', '_')}"
-            shm = self._shm_factory(
-                name=shm_name,
-                create=True,
-                size=1 + session.size[0] * session.size[1] * 3,
-            )
-            shm.buf[0] = 1
-            command = [os.path.join(self._session_app_path(session.session_id, session.app_id), ".venv", "bin", "python"), "main.py"]
-            command.extend(["--params", json.dumps(next_params)])
-            command.extend(["--shm", shm_name, "--data-store", session.data_store])
-            process = self._popen(
-                command,
-                cwd=self._session_app_path(session.session_id, session.app_id),
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                bufsize=1,
-                **subprocess_launch_kwargs(),
-            )
+            shm = None
+            try:
+                shm = self._shm_factory(
+                    name=shm_name,
+                    create=True,
+                    size=1 + session.size[0] * session.size[1] * 3,
+                )
+                shm.buf[0] = 1
+                app_path = self._session_app_path(session.session_id, session.app_id)
+                command = [os.path.join(app_path, ".venv", "bin", "python"), "main.py"]
+                command.extend(["--params", json.dumps(next_params)])
+                command.extend(["--shm", shm_name, "--data-store", session.data_store])
+                process = self._popen(
+                    command,
+                    cwd=app_path,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    bufsize=1,
+                    **subprocess_launch_kwargs(),
+                )
+            except Exception as exc:
+                if shm is not None:
+                    try:
+                        shm.close()
+                        shm.unlink()
+                    except Exception:
+                        pass
+                self._finish(session, reason="params_update_failed", exit_code=None)
+                raise SideloadError("failed to restart sideload app with updated params") from exc
             with self._lock:
                 session.shm = shm
                 session.process = process
@@ -431,8 +447,10 @@ class SideloadSessionManager:
             raise SideloadError("size must contain width and height") from None
 
     def _start_process_observers(self, session: _Session) -> None:
+        process = session.process
+        generation = session.process_generation
         for stream_name in ("stdout", "stderr"):
-            stream = getattr(session.process, stream_name, None)
+            stream = getattr(process, stream_name, None)
             if stream is not None:
                 reader = threading.Thread(
                     target=self._read_logs,
@@ -441,7 +459,11 @@ class SideloadSessionManager:
                 )
                 session.reader_threads.append(reader)
                 reader.start()
-        threading.Thread(target=self._watch_process, args=(session, session.process), daemon=True).start()
+        threading.Thread(
+            target=self._watch_process,
+            args=(session, process, generation),
+            daemon=True,
+        ).start()
 
     def _read_logs(self, session: _Session, stream_name: str, stream: Any) -> None:
         try:
@@ -463,10 +485,15 @@ class SideloadSessionManager:
             except Exception:
                 pass
 
-    def _watch_process(self, session: _Session, process: Any) -> None:
+    def _watch_process(self, session: _Session, process: Any, generation: int) -> None:
         exit_code = process.wait()
         with self._lock:
-            active = self._active is session and session.process is process and not session.closed
+            active = (
+                self._active is session
+                and session.process is process
+                and session.process_generation == generation
+                and not session.closed
+            )
         if active:
             self._finish(session, reason="process_exited", exit_code=exit_code)
 
