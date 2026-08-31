@@ -57,6 +57,63 @@ def _run_refresh(
     )
 
 
+def _run_setup(
+    repo: Path,
+    log: Path,
+    extra_env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [
+            "bash",
+            "-c",
+            f'source "{UV_ENV_SCRIPT}"; setup_uv_project',
+        ],
+        cwd=repo,
+        env={
+            **os.environ,
+            "REPO_DIR": str(repo),
+            "UV_CALL_LOG": str(log),
+            "UV_SYNC_MAX_ATTEMPTS": "3",
+            "UV_DEFAULT_INDEX": "https://pypi.org/simple",
+            **(extra_env or {}),
+        },
+        text=True,
+        capture_output=True,
+    )
+
+
+def test_setup_recreates_existing_venv_without_system_site_packages(tmp_path: Path) -> None:
+    repo = _write_fake_project(
+        tmp_path,
+        """#!/bin/sh
+printf '%s\\n' "$*" >> "$UV_CALL_LOG"
+[ "$1" = "venv" ] && [ "$2" = "--system-site-packages" ] && exit 0
+[ "$1" = "sync" ] && exit 0
+[ "$1" = "run" ] && exit 0
+exit 3
+""",
+    )
+    (repo / ".venv").mkdir()
+    (repo / ".venv" / "pyvenv.cfg").write_text(
+        "include-system-site-packages = false\n",
+        encoding="utf-8",
+    )
+    log = tmp_path / "uv.log"
+
+    result = _run_setup(repo, log)
+
+    assert result.returncode == 0, result.stderr
+    assert log.read_text(encoding="utf-8").splitlines() == [
+        "venv --system-site-packages",
+        "sync --inexact",
+        "run python -c import bluezero",
+        "run python -c import pygame; pygame.Surface",
+        "run python -c import bluetooth; import bluetooth._bluetooth",
+        "run python -c import dbus",
+        "run python -c import gi",
+    ]
+
+
 def test_refresh_uv_project_cleans_corrupt_wheel_cache_and_retries(tmp_path: Path) -> None:
     repo = _write_fake_project(
         tmp_path,
