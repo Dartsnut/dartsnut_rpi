@@ -40,7 +40,6 @@ def test_start_game_process_creates_process_and_tracking(monkeypatch, tmp_path):
     app_dir.mkdir(parents=True)
     (app_dir / "main.py").write_text("print('ok')\n", encoding="utf-8")
     created = {}
-    tracked = []
     popen_calls = []
 
     class _LoadingImg:
@@ -56,7 +55,6 @@ def test_start_game_process_creates_process_and_tracking(monkeypatch, tmp_path):
 
     monkeypatch.setattr(gl.shared_memory, "SharedMemory", _shared_memory)
     monkeypatch.setattr(gl.assets, "create_loading_image", lambda: _LoadingImg())
-    monkeypatch.setattr(gl, "start_game_tracking", lambda gid: tracked.append(gid))
     monkeypatch.setattr(gl, "get_user_data_store_path", lambda gid: f"/tmp/{gid}.json")
     monkeypatch.setattr(gl, "ensure_app_venv", lambda gid, force=False: True)
     monkeypatch.setattr(
@@ -70,7 +68,6 @@ def test_start_game_process_creates_process_and_tracking(monkeypatch, tmp_path):
     assert game["game_id"] == "chess"
     assert game["loading"] is True
     assert created["shm"].buf[0] == 1
-    assert tracked == ["chess"]
     assert popen_calls and popen_calls[0][1] == str(tmp_path / "apps" / "chess")
     assert popen_calls[0][0][0].endswith("apps/chess/.venv/bin/python")
     assert popen_calls[0][0][1] == "main.py"
@@ -98,7 +95,6 @@ def test_start_game_process_syncs_pico8_before_launch(monkeypatch, tmp_path):
 
     monkeypatch.setattr(gl.shared_memory, "SharedMemory", _shared_memory)
     monkeypatch.setattr(gl.assets, "create_loading_image", lambda: _LoadingImg())
-    monkeypatch.setattr(gl, "start_game_tracking", lambda gid: events.append(("track", gid)))
     monkeypatch.setattr(gl, "get_user_data_store_path", lambda gid: f"/tmp/{gid}.json")
     monkeypatch.setattr(gl, "ensure_app_venv", lambda gid, force=False: True)
     monkeypatch.setattr(gl, "get_pico8_key", lambda: "secret-key")
@@ -141,7 +137,6 @@ def test_start_game_process_skips_pico8_sync_without_key(monkeypatch, tmp_path):
 
     monkeypatch.setattr(gl.shared_memory, "SharedMemory", _shared_memory)
     monkeypatch.setattr(gl.assets, "create_loading_image", lambda: _LoadingImg())
-    monkeypatch.setattr(gl, "start_game_tracking", lambda gid: events.append(("track", gid)))
     monkeypatch.setattr(gl, "get_user_data_store_path", lambda gid: f"/tmp/{gid}.json")
     monkeypatch.setattr(gl, "ensure_app_venv", lambda gid, force=False: True)
     monkeypatch.setattr(gl, "get_pico8_key", lambda: "")
@@ -175,16 +170,13 @@ def test_start_game_process_returns_none_when_venv_setup_fails(monkeypatch, tmp_
 
 def test_term_game_process_kills_running_process_and_cleans_resources(monkeypatch):
     kills = []
-    stopped = []
     shm = _FakeShm("game_shm", 8)
     g = {"process": _Proc(pid=9876, running=True), "shm": shm, "game_id": "chess"}
 
-    monkeypatch.setattr(gl, "stop_game_tracking", lambda: stopped.append(True))
     monkeypatch.setattr(gl, "terminate_process_group", lambda pid: kills.append((pid, signal.SIGKILL)))
 
     gl.term_game_process(g)
 
-    assert stopped == [True]
     assert kills and kills[0][0] == 9876
     assert shm.closed is True and shm.unlinked is True
     assert g == {}

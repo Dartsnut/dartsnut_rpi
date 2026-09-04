@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import os
@@ -73,6 +74,55 @@ _FIRMWARE_WRITABLE_DEVICE_INFO = frozenset(
     {"id", "sn", "model", "hardware_version"}
 )
 _FIRMWARE_WRITABLE_FIRMWARE = frozenset({"version", "update"})
+
+
+def _current_presence_user_id() -> Optional[str]:
+    """Return current user identity for presence attribution, when available.
+
+    Newer clients sync the signed API token as ``state.user.token``.  The sync
+    engine persists that token in the local API-token store, while the legacy
+    websocket user-data file may contain a legacy ``user_id``; ignore it and
+    derive identity only from the token's non-secret JWT claims. Invalid or
+    opaque tokens remain anonymous.
+    """
+    token = ""
+    try:
+        from python_websocket.user_data_operations import _load_user_data
+        data = _load_user_data()
+        token = str(data.get("jwt_token") or "").strip()
+    except Exception:
+        pass
+
+    # The normal Supabase sync path persists the remote user's signed API token
+    # separately. Prefer this canonical token over any stale legacy JWT field.
+    try:
+        from runtime.api_token_store import get_api_token
+
+        token = get_api_token() or token
+    except Exception:
+        pass
+    if not token:
+        return None
+
+    parts = token.split(".")
+    if len(parts) != 3:
+        return None
+    try:
+        payload = json.loads(
+            base64.urlsafe_b64decode(parts[1] + "=" * (-len(parts[1]) % 4))
+        )
+    except (ValueError, TypeError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    for key in ("id", "sub", "user_id"):
+        claim = payload.get(key)
+        if claim is None or isinstance(claim, bool):
+            continue
+        value = str(claim).strip()
+        if value:
+            return value
+    return None
 
 
 def invalidate_published_game_status(game_id: str) -> None:
@@ -927,6 +977,7 @@ class _SyncClient:
             "ref": ref,
             "payload": payload,
             "full": full,
+            "user_id": _current_presence_user_id(),
         }
         source_value = str(source or "").strip()
         if source_value:

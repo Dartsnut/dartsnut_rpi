@@ -7,15 +7,13 @@ import runtime.machine_api as machine_api
 def test_user_data_wrappers_delegate(monkeypatch):
     calls = []
     fake_mod = types.SimpleNamespace(
-        stop_game_tracking=lambda: calls.append("stop"),
         reset_user_data_file=lambda: calls.append("reset"),
     )
     monkeypatch.setitem(sys.modules, "python_websocket.user_data_operations", fake_mod)
 
-    machine_api.stop_game_tracking()
     machine_api.reset_user_data_file()
 
-    assert calls == ["stop", "reset"]
+    assert calls == ["reset"]
 
 
 def test_device_wrappers_delegate(monkeypatch):

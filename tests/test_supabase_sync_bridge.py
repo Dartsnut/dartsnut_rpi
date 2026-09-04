@@ -1,3 +1,4 @@
+import base64
 import json
 import os
 import socket
@@ -5,6 +6,53 @@ import time
 
 import supabase_sync_bridge as ssb
 from runtime.game_secret_store import clear_game_secrets, get_pico8_key
+
+
+def test_current_presence_user_id_ignores_legacy_user_id(monkeypatch):
+    monkeypatch.setattr(
+        "python_websocket.user_data_operations._load_user_data",
+        lambda: {"user_id": "legacy-user", "jwt_token": "opaque-token"},
+    )
+    monkeypatch.setattr("runtime.api_token_store.get_api_token", lambda: "")
+    assert ssb._current_presence_user_id() is None
+
+
+def test_current_presence_user_id_derives_id_from_remote_api_token(monkeypatch):
+    payload = base64.urlsafe_b64encode(
+        json.dumps({"id": 42, "type": "mobile"}).encode("utf-8")
+    ).decode("ascii").rstrip("=")
+    token = f"header.{payload}.signature"
+    monkeypatch.setattr(
+        "python_websocket.user_data_operations._load_user_data",
+        lambda: {"user_id": "legacy-user", "jwt_token": ""},
+    )
+    monkeypatch.setattr("runtime.api_token_store.get_api_token", lambda: token)
+
+    assert ssb._current_presence_user_id() == "42"
+
+
+def test_current_presence_user_id_derives_id_from_legacy_jwt_field(monkeypatch):
+    payload = base64.urlsafe_b64encode(
+        json.dumps({"sub": "member-7"}).encode("utf-8")
+    ).decode("ascii").rstrip("=")
+    token = f"header.{payload}.signature"
+    monkeypatch.setattr(
+        "python_websocket.user_data_operations._load_user_data",
+        lambda: {"user_id": "", "jwt_token": token},
+    )
+    monkeypatch.setattr("runtime.api_token_store.get_api_token", lambda: "")
+
+    assert ssb._current_presence_user_id() == "member-7"
+
+
+def test_current_presence_user_id_keeps_opaque_token_anonymous(monkeypatch):
+    monkeypatch.setattr(
+        "python_websocket.user_data_operations._load_user_data",
+        lambda: {"user_id": "", "jwt_token": "not-a-jwt"},
+    )
+    monkeypatch.setattr("runtime.api_token_store.get_api_token", lambda: "")
+
+    assert ssb._current_presence_user_id() is None
 
 
 # Initial-state construction (happy path -> fallback identity)

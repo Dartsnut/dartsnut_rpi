@@ -1086,11 +1086,11 @@ On failure, you receive Git‑specific error codes (`6003`, `6004`, `6005`).
 
 ---
 
-### 3.6 User Data & Playtime
+### 3.6 User Data
 
 #### 3.6.1 `get_user_data`
 
-Fetch stored user info and per‑game playtime from persistent storage.
+Fetch stored user identity and tokens from persistent storage.
 
 ```json
 {
@@ -1107,9 +1107,6 @@ Fetch stored user info and per‑game playtime from persistent storage.
   "user_id": "user-123",
   "jwt_token": "…",
   "refresh_token": "…",
-  "game_playtimes": {
-    "my_game": 3600
-  },
   "req_id": "60"
 }
 ```
@@ -1142,34 +1139,6 @@ Update user ID and/or tokens.
   "req_id": "61"
 }
 ```
-
-#### 3.6.3 `get_game_playtime`
-
-Get total accumulated playtime for a specific game.
-
-- **Request fields:**
-  - `game_id` (string, required).
-
-```json
-{
-  "action": "get_game_playtime",
-  "req_id": "62",
-  "game_id": "my_game"
-}
-```
-
-- **Success response:**
-
-```json
-{
-  "action": "get_game_playtime",
-  "game_id": "my_game",
-  "playtime_seconds": 3600,
-  "req_id": "62"
-}
-```
-
-Missing `game_id` returns a `MISSING_PARAMETER (3002)` error.
 
 ---
 
@@ -1222,7 +1191,7 @@ If the message is not valid JSON, you receive an error similar to:
 1. Call `download_app` with `game_id`, `url`, and `md5` to start the download.
 2. Poll `get_download_progress` periodically until status becomes `"completed"` or an `"error"` is set.
 3. Once complete, call `start_game` with the same `game_id`.
-4. Use `get_game_playtime` to show total playtime for that game.
+4. Query `public.game_playtime` in Supabase for accumulated game time.
 
 ### 4.3 Manage Widgets
 

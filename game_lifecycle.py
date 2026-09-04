@@ -24,11 +24,6 @@ from core.retry import retry_with_backoff
 from runtime.api_token_store import build_api_headers
 from runtime.game_secret_store import get_pico8_key
 from pico8_sync import sync_pico8_favourites
-from python_websocket.user_data_operations import (
-    start_game_tracking,
-    stop_game_tracking,
-    _load_user_data,
-)
 import assets
 from PIL import Image
 
@@ -574,10 +569,6 @@ def start_game_process(gameid: str) -> dict:
             cwd=app_dir(gameid),
             **subprocess_launch_kwargs(),
         )
-        try:
-            start_game_tracking(gameid)
-        except Exception as e:
-            _log.warning("Failed to start game tracking: %s", e)
         _log.info(
             "game process started game_id=%s pid=%s",
             gameid,
@@ -600,10 +591,6 @@ def term_game_process(g: dict) -> None:
     if g is None:
         return
     try:
-        try:
-            stop_game_tracking()
-        except Exception as e:
-            _log.warning("Failed to stop game tracking: %s", e)
         if g.get("process") and g["process"].poll() is None:
             terminate_process_group(g["process"].pid)
         if g.get("shm"):
@@ -716,8 +703,7 @@ def remove_local_game_folder(game_id: str) -> bool:
 
 def load_menu_game_list(ctx) -> list:
     """
-    Games for the on-device picker: local entries marked ready, sorted by
-    playtime descending then name.
+    Games for the on-device picker: local entries marked ready, sorted by name.
     """
     all_games = load_game_list()
     filtered = [
@@ -726,17 +712,9 @@ def load_menu_game_list(ctx) -> list:
         if str(c.get("status", "ready")).strip().lower() == "ready"
     ]
 
-    playtimes = _load_user_data().get("game_playtimes", {})
-
     def _sort_key(conf: dict):
-        gid = str(conf.get("id"))
-        pt = playtimes.get(gid, 0)
-        try:
-            pt = int(pt)
-        except (TypeError, ValueError):
-            pt = 0
         name = (conf.get("name") or "").lower()
-        return (-pt, name)
+        return (name, str(conf.get("id") or "").lower())
 
     return sorted(filtered, key=_sort_key)
 
