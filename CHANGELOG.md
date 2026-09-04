@@ -103,6 +103,7 @@ _No changes documented_
 ## [1.0.13] - 2026-01-10
 
 ### Added
+- feat: move game playtime tracking into Supabase bridge presence accounting
 - feat: add unified error handling module with error codes and user-friendly messages
 - feat: add WebSocket handler for remote volume control
 - feat: add automatic game playtime tracking on start/stop

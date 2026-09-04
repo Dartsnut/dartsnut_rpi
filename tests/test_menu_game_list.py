@@ -11,11 +11,6 @@ def test_load_menu_game_list_none_cache_filters_local_ready(monkeypatch):
         {"id": "b", "name": "B", "status": "downloading"},
     ]
     monkeypatch.setattr(gl, "load_game_list", lambda: list(games))
-    monkeypatch.setattr(
-        gl,
-        "_load_user_data",
-        lambda: {"game_playtimes": {"a": 10, "b": 5}},
-    )
     ctx = _Ctx()
     ctx.remote_menu_ready_game_ids = None
     result = gl.load_menu_game_list(ctx)
@@ -28,7 +23,6 @@ def test_load_menu_game_list_empty_frozenset(monkeypatch):
         "load_game_list",
         lambda: [{"id": "a", "name": "A", "status": "ready"}],
     )
-    monkeypatch.setattr(gl, "_load_user_data", lambda: {"game_playtimes": {}})
     ctx = _Ctx()
     ctx.remote_menu_ready_game_ids = frozenset()
     assert [c["id"] for c in gl.load_menu_game_list(ctx)] == ["a"]
@@ -42,16 +36,10 @@ def test_load_menu_game_list_ignores_remote_ready_filter_and_sort(monkeypatch):
         {"id": "d", "name": "Download", "status": "downloading"},
     ]
     monkeypatch.setattr(gl, "load_game_list", lambda: list(games))
-    monkeypatch.setattr(
-        gl,
-        "_load_user_data",
-        lambda: {"game_playtimes": {"a": 100, "b": 100, "c": 50}},
-    )
     ctx = _Ctx()
     ctx.remote_menu_ready_game_ids = frozenset({"a", "b"})
     result = gl.load_menu_game_list(ctx)
-    # a and b tie at 100; sort by name. c remains because menu is local-only.
-    assert [c["id"] for c in result] == ["b", "a", "c"]
+    assert [c["id"] for c in result] == ["b", "c", "a"]
 
 
 class _RefreshCtx:

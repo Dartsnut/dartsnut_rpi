@@ -75,6 +75,18 @@ _FIRMWARE_WRITABLE_DEVICE_INFO = frozenset(
 _FIRMWARE_WRITABLE_FIRMWARE = frozenset({"version", "update"})
 
 
+def _current_presence_user_id() -> Optional[str]:
+    """Return user identity only when both user id and JWT are configured."""
+    try:
+        from python_websocket.user_data_operations import _load_user_data
+        data = _load_user_data()
+    except Exception:
+        return None
+    user_id = str(data.get("user_id") or "").strip()
+    token = str(data.get("jwt_token") or "").strip()
+    return user_id if user_id and token else None
+
+
 def invalidate_published_game_status(game_id: str) -> None:
     """Forget the last published status for a game so the next write is sent.
 
@@ -927,6 +939,7 @@ class _SyncClient:
             "ref": ref,
             "payload": payload,
             "full": full,
+            "user_id": _current_presence_user_id(),
         }
         source_value = str(source or "").strip()
         if source_value:

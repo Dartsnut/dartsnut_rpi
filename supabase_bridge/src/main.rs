@@ -31,6 +31,8 @@ struct BridgeMessage {
     r#ref: Option<String>,
     #[serde(default)]
     full: Option<bool>,
+    #[serde(default)]
+    user_id: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -224,6 +226,7 @@ fn rpc_apply_patch(
     patch: Value,
     full: bool,
     source_override: Option<&str>,
+    user_id: Option<&str>,
 ) -> Result<()> {
     let patch_obj = match patch {
         Value::Object(obj) => obj,
@@ -249,7 +252,8 @@ fn rpc_apply_patch(
             "p_device_id": cfg.device_id,
             "p_patch": Value::Object(patch_obj),
             "p_full": full,
-            "p_source": source
+            "p_source": source,
+            "p_user_id": user_id,
         }))
         .send()?
         .error_for_status()?;
@@ -258,7 +262,7 @@ fn rpc_apply_patch(
 
 fn rpc_patch_url(cfg: &SupabaseConfig) -> String {
     format!(
-        "{}/rest/v1/rpc/apply_remote_device_patch_v2",
+        "{}/rest/v1/rpc/apply_remote_device_patch_v3",
         cfg.url.trim_end_matches('/')
     )
 }
@@ -269,6 +273,7 @@ fn rpc_apply_patch_recorded(
     patch: Value,
     full: bool,
     source_override: Option<&str>,
+    user_id: Option<&str>,
     rpc_lock: &Arc<Mutex<()>>,
     probe_state: &Arc<Mutex<ProbeState>>,
 ) -> Result<()> {
@@ -276,7 +281,7 @@ fn rpc_apply_patch_recorded(
         .lock()
         .map_err(|_| anyhow::anyhow!("rpc apply lock poisoned"))?;
     let started = Instant::now();
-    let result = rpc_apply_patch(client, cfg, patch, full, source_override);
+    let result = rpc_apply_patch(client, cfg, patch, full, source_override, user_id);
     let elapsed_ms = started.elapsed().as_millis() as u64;
     if let Ok(mut state) = probe_state.lock() {
         match &result {
@@ -305,6 +310,7 @@ fn probe_idle_device_updated_at_write(
     cfg: &SupabaseConfig,
     rpc_lock: &Arc<Mutex<()>>,
     probe_state: &Arc<Mutex<ProbeState>>,
+    user_id: Option<&str>,
 ) -> RestProbeSnapshot {
     let cached_latency_ms = probe_state.lock().ok().and_then(|s| s.snapshot.latency_ms);
     let mut patch = json!({
@@ -321,6 +327,7 @@ fn probe_idle_device_updated_at_write(
         patch,
         false,
         Some(SOURCE_SUPABASE_BRIDGE_HEARTBEAT),
+        user_id,
         rpc_lock,
         probe_state,
     );
@@ -335,6 +342,7 @@ fn run_probe_tick(
     cfg: &SupabaseConfig,
     rpc_lock: &Arc<Mutex<()>>,
     probe_state: &Arc<Mutex<ProbeState>>,
+    user_id: Option<&str>,
 ) -> RestProbeSnapshot {
     let idle = Duration::from_secs(PROBE_INTERVAL_SECS);
     if let Ok(state) = probe_state.lock() {
@@ -342,7 +350,7 @@ fn run_probe_tick(
             return state.snapshot.clone();
         }
     }
-    probe_idle_device_updated_at_write(client, cfg, rpc_lock, probe_state)
+    probe_idle_device_updated_at_write(client, cfg, rpc_lock, probe_state, user_id)
 }
 
 fn send_bridge_health(writer: &OutSender, state: &str, probe: &RestProbeSnapshot) {
@@ -375,6 +383,7 @@ fn run_rest_probe_loop(
     probe_state: Arc<Mutex<ProbeState>>,
     rpc_apply_lock: Arc<Mutex<()>>,
     probe_in_flight: Arc<AtomicBool>,
+    current_user_id: Arc<Mutex<Option<String>>>,
 ) {
     let client = match Client::builder().timeout(Duration::from_secs(3)).build() {
         Ok(c) => c,
@@ -389,7 +398,14 @@ fn run_rest_probe_loop(
         if probe_in_flight.swap(true, Ordering::AcqRel) {
             continue;
         }
-        let snapshot = run_probe_tick(&client, &cfg, &rpc_apply_lock, &probe_state);
+        let user_id = current_user_id.lock().ok().and_then(|v| v.clone());
+        let snapshot = run_probe_tick(
+            &client,
+            &cfg,
+            &rpc_apply_lock,
+            &probe_state,
+            user_id.as_deref(),
+        );
         let ws_state = if realtime_connected.load(Ordering::Relaxed) {
             "connected"
         } else {
@@ -406,6 +422,7 @@ fn apply_initial_state_with_retry(
     patch: Value,
     rpc_lock: &Arc<Mutex<()>>,
     probe_state: &Arc<Mutex<ProbeState>>,
+    user_id: Option<&str>,
 ) -> Result<()> {
     let max_attempts = 8u32;
     let mut backoff_seconds = 1u64;
@@ -420,6 +437,7 @@ fn apply_initial_state_with_retry(
                     patch.clone(),
                     true,
                     None,
+                    user_id,
                     rpc_lock,
                     probe_state,
                 ) {
@@ -445,6 +463,7 @@ fn apply_initial_state_with_retry(
                     patch.clone(),
                     true,
                     None,
+                    user_id,
                     rpc_lock,
                     probe_state,
                 ) {
@@ -790,7 +809,7 @@ fn main() -> Result<()> {
         let rpc_apply_lock = Arc::new(Mutex::new(()));
         let probe_state = Arc::new(Mutex::new(ProbeState::default()));
         let snapshot =
-            probe_idle_device_updated_at_write(&client, &cfg, &rpc_apply_lock, &probe_state);
+            probe_idle_device_updated_at_write(&client, &cfg, &rpc_apply_lock, &probe_state, None);
         if snapshot.probe_ok {
             println!(
                 "{}",
@@ -854,6 +873,7 @@ fn main() -> Result<()> {
     let rpc_apply_lock = Arc::new(Mutex::new(()));
     let realtime_connected = Arc::new(AtomicBool::new(false));
     let probe_in_flight = Arc::new(AtomicBool::new(false));
+    let current_user_id = Arc::new(Mutex::new(None::<String>));
     let (probe_wake_tx, probe_wake_rx) = mpsc::channel();
 
     let writer_probe = writer.clone();
@@ -862,6 +882,7 @@ fn main() -> Result<()> {
     let rpc_apply_lock_probe = Arc::clone(&rpc_apply_lock);
     let realtime_connected_probe = Arc::clone(&realtime_connected);
     let probe_in_flight_probe = Arc::clone(&probe_in_flight);
+    let current_user_id_probe = Arc::clone(&current_user_id);
     thread::spawn(move || {
         run_rest_probe_loop(
             writer_probe,
@@ -871,6 +892,7 @@ fn main() -> Result<()> {
             probe_state_probe,
             rpc_apply_lock_probe,
             probe_in_flight_probe,
+            current_user_id_probe,
         );
     });
     let _ = probe_wake_tx.send(());
@@ -904,6 +926,9 @@ fn main() -> Result<()> {
             Ok(v) => v,
             Err(_) => continue,
         };
+        if let Ok(mut current) = current_user_id.lock() {
+            *current = msg.user_id.clone();
+        }
         let write_ref = msg.r#ref.clone().unwrap_or_else(|| "legacy".to_string());
         let is_full = msg.full.unwrap_or(false);
         match msg.kind.as_str() {
@@ -916,6 +941,7 @@ fn main() -> Result<()> {
                         msg.payload,
                         &rpc_apply_lock_main,
                         &probe_state_main,
+                        msg.user_id.as_deref(),
                     )
                 } else {
                     rpc_apply_patch_recorded(
@@ -924,6 +950,7 @@ fn main() -> Result<()> {
                         msg.payload,
                         full,
                         msg.source.as_deref(),
+                        msg.user_id.as_deref(),
                         &rpc_apply_lock_main,
                         &probe_state_main,
                     )
@@ -951,6 +978,7 @@ fn main() -> Result<()> {
                     msg.payload,
                     false,
                     msg.source.as_deref(),
+                    msg.user_id.as_deref(),
                     &rpc_apply_lock_main,
                     &probe_state_main,
                 ) {
@@ -1076,7 +1104,7 @@ mod tests {
     }
 
     #[test]
-    fn rpc_patch_url_uses_v2_function() {
+    fn rpc_patch_url_uses_v3_function() {
         let cfg = SupabaseConfig {
             url: "https://example.supabase.co".to_string(),
             key: "test-key".to_string(),
@@ -1085,7 +1113,7 @@ mod tests {
 
         assert_eq!(
             rpc_patch_url(&cfg),
-            "https://example.supabase.co/rest/v1/rpc/apply_remote_device_patch_v2"
+            "https://example.supabase.co/rest/v1/rpc/apply_remote_device_patch_v3"
         );
     }
 
@@ -1143,6 +1171,7 @@ mod tests {
             &cfg,
             json!({"games": [{"id": "pico8", "status": "ready", "version": "1"}]}),
             false,
+            None,
             None,
         )
         .expect("rpc patch");
@@ -1214,6 +1243,7 @@ mod tests {
             json!({"time_zone": "", "firmware": {"version": "1.0.0", "update": false}}),
             &rpc_lock,
             &probe_state,
+            None,
         )
         .expect("initial state should be skipped for existing row");
 
@@ -1270,7 +1300,7 @@ mod tests {
             record_outbound_success(&mut s, 99);
         }
         let rpc_lock = Arc::new(Mutex::new(()));
-        let snap = run_probe_tick(&client, &cfg, &rpc_lock, &probe_state);
+        let snap = run_probe_tick(&client, &cfg, &rpc_lock, &probe_state, None);
         assert!(snap.probe_ok);
         assert_eq!(snap.latency_ms, Some(99));
     }
@@ -1311,13 +1341,14 @@ mod tests {
             json!({"games": [{"id": "pico8", "status": "playing"}]}),
             false,
             None,
+            None,
             &rpc_lock,
             &probe_state,
         )
         .expect("game patch");
         let _ = server.join();
 
-        let snap = run_probe_tick(&client, &cfg, &rpc_lock, &probe_state);
+        let snap = run_probe_tick(&client, &cfg, &rpc_lock, &probe_state, None);
         assert!(snap.probe_ok);
         assert!(snap.latency_ms.is_some());
     }
@@ -1358,7 +1389,8 @@ mod tests {
             let mut s = probe_state.lock().expect("lock");
             record_outbound_success(&mut s, 77);
         }
-        let snapshot = probe_idle_device_updated_at_write(&client, &cfg, &rpc_lock, &probe_state);
+        let snapshot =
+            probe_idle_device_updated_at_write(&client, &cfg, &rpc_lock, &probe_state, None);
         let request = rx.recv_timeout(Duration::from_secs(3)).expect("request");
         let _ = server.join();
 
@@ -1396,7 +1428,8 @@ mod tests {
             .expect("client");
         let rpc_lock = Arc::new(Mutex::new(()));
         let probe_state = Arc::new(Mutex::new(ProbeState::default()));
-        let snapshot = probe_idle_device_updated_at_write(&client, &cfg, &rpc_lock, &probe_state);
+        let snapshot =
+            probe_idle_device_updated_at_write(&client, &cfg, &rpc_lock, &probe_state, None);
         assert!(!snapshot.probe_ok);
         assert!(snapshot.latency_ms.is_none());
     }

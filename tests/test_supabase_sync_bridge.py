@@ -7,6 +7,20 @@ import supabase_sync_bridge as ssb
 from runtime.game_secret_store import clear_game_secrets, get_pico8_key
 
 
+def test_current_presence_user_id_requires_jwt(monkeypatch):
+    monkeypatch.setattr(ssb, "_load_device_json", lambda: {})
+    monkeypatch.setattr(
+        "python_websocket.user_data_operations._load_user_data",
+        lambda: {"user_id": "u1", "jwt_token": ""},
+    )
+    assert ssb._current_presence_user_id() is None
+    monkeypatch.setattr(
+        "python_websocket.user_data_operations._load_user_data",
+        lambda: {"user_id": "u1", "jwt_token": "jwt"},
+    )
+    assert ssb._current_presence_user_id() == "u1"
+
+
 # Initial-state construction (happy path -> fallback identity)
 def test_build_initial_state_includes_remote_parity_fields(monkeypatch):
     monkeypatch.setattr(ssb.os.path, "isfile", lambda _p: False)
