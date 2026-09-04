@@ -94,15 +94,13 @@ def _current_presence_user_id() -> Optional[str]:
         pass
 
     # The normal Supabase sync path persists the remote user's signed API token
-    # separately.  Decode only its payload; signature validation remains the
-    # API's responsibility, and no token material is sent in bridge state.
-    if not token:
-        try:
-            from runtime.api_token_store import get_api_token
+    # separately. Prefer this canonical token over any stale legacy JWT field.
+    try:
+        from runtime.api_token_store import get_api_token
 
-            token = get_api_token()
-        except Exception:
-            token = ""
+        token = get_api_token() or token
+    except Exception:
+        pass
     if not token:
         return None
 
