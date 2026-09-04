@@ -81,25 +81,17 @@ def _current_presence_user_id() -> Optional[str]:
 
     Newer clients sync the signed API token as ``state.user.token``.  The sync
     engine persists that token in the local API-token store, while the legacy
-    websocket user-data file may not contain a separate ``user_id``.  Prefer an
-    explicit persisted ID, then fall back to the token's non-secret JWT claims.
-    Invalid or opaque tokens remain anonymous.
+    websocket user-data file may contain a legacy ``user_id``; ignore it and
+    derive identity only from the token's non-secret JWT claims. Invalid or
+    opaque tokens remain anonymous.
     """
-    user_id = ""
     token = ""
     try:
         from python_websocket.user_data_operations import _load_user_data
         data = _load_user_data()
-        user_id = str(data.get("user_id") or "").strip()
         token = str(data.get("jwt_token") or "").strip()
     except Exception:
         pass
-
-    if user_id:
-        # An explicit persisted ID is valid only with its matching JWT.  Do not
-        # fall back to a possibly stale remote token when this legacy identity
-        # record is present but unauthenticated.
-        return user_id if token else None
 
     # The normal Supabase sync path persists the remote user's signed API token
     # separately.  Decode only its payload; signature validation remains the

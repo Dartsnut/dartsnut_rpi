@@ -8,18 +8,13 @@ import supabase_sync_bridge as ssb
 from runtime.game_secret_store import clear_game_secrets, get_pico8_key
 
 
-def test_current_presence_user_id_requires_jwt(monkeypatch):
-    monkeypatch.setattr(ssb, "_load_device_json", lambda: {})
+def test_current_presence_user_id_ignores_legacy_user_id(monkeypatch):
     monkeypatch.setattr(
         "python_websocket.user_data_operations._load_user_data",
-        lambda: {"user_id": "u1", "jwt_token": ""},
+        lambda: {"user_id": "legacy-user", "jwt_token": "opaque-token"},
     )
+    monkeypatch.setattr("runtime.api_token_store.get_api_token", lambda: "")
     assert ssb._current_presence_user_id() is None
-    monkeypatch.setattr(
-        "python_websocket.user_data_operations._load_user_data",
-        lambda: {"user_id": "u1", "jwt_token": "jwt"},
-    )
-    assert ssb._current_presence_user_id() == "u1"
 
 
 def test_current_presence_user_id_derives_id_from_remote_api_token(monkeypatch):
@@ -29,7 +24,7 @@ def test_current_presence_user_id_derives_id_from_remote_api_token(monkeypatch):
     token = f"header.{payload}.signature"
     monkeypatch.setattr(
         "python_websocket.user_data_operations._load_user_data",
-        lambda: {"user_id": "", "jwt_token": ""},
+        lambda: {"user_id": "legacy-user", "jwt_token": ""},
     )
     monkeypatch.setattr("runtime.api_token_store.get_api_token", lambda: token)
 
