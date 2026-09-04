@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import os
@@ -76,15 +77,62 @@ _FIRMWARE_WRITABLE_FIRMWARE = frozenset({"version", "update"})
 
 
 def _current_presence_user_id() -> Optional[str]:
-    """Return user identity only when both user id and JWT are configured."""
+    """Return current user identity for presence attribution, when available.
+
+    Newer clients sync the signed API token as ``state.user.token``.  The sync
+    engine persists that token in the local API-token store, while the legacy
+    websocket user-data file may not contain a separate ``user_id``.  Prefer an
+    explicit persisted ID, then fall back to the token's non-secret JWT claims.
+    Invalid or opaque tokens remain anonymous.
+    """
+    user_id = ""
+    token = ""
     try:
         from python_websocket.user_data_operations import _load_user_data
         data = _load_user_data()
+        user_id = str(data.get("user_id") or "").strip()
+        token = str(data.get("jwt_token") or "").strip()
     except Exception:
+        pass
+
+    if user_id:
+        # An explicit persisted ID is valid only with its matching JWT.  Do not
+        # fall back to a possibly stale remote token when this legacy identity
+        # record is present but unauthenticated.
+        return user_id if token else None
+
+    # The normal Supabase sync path persists the remote user's signed API token
+    # separately.  Decode only its payload; signature validation remains the
+    # API's responsibility, and no token material is sent in bridge state.
+    if not token:
+        try:
+            from runtime.api_token_store import get_api_token
+
+            token = get_api_token()
+        except Exception:
+            token = ""
+    if not token:
         return None
-    user_id = str(data.get("user_id") or "").strip()
-    token = str(data.get("jwt_token") or "").strip()
-    return user_id if user_id and token else None
+
+    parts = token.split(".")
+    if len(parts) != 3:
+        return None
+    try:
+        payload = json.loads(
+            base64.urlsafe_b64decode(parts[1] + "=" * (-len(parts[1]) % 4))
+        )
+    except (ValueError, TypeError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    for key in ("id", "sub", "user_id"):
+        claim = payload.get(key)
+        if claim is None or isinstance(claim, bool):
+            continue
+        value = str(claim).strip()
+        if value:
+            return value
+    return None
 
 
 def invalidate_published_game_status(game_id: str) -> None:
