@@ -18,7 +18,7 @@ from core.helpers import (
     subprocess_launch_kwargs,
     terminate_process_group,
 )
-from core.app_env import ensure_app_venv, install_app_tarball
+from core.app_env import app_venv_ready, ensure_app_venv, install_app_tarball
 from core.app_metadata import read_app_metadata, resolve_app_metadata, write_app_metadata
 from core.retry import retry_with_backoff
 from runtime.api_token_store import build_api_headers
@@ -539,8 +539,8 @@ def start_game_process(gameid: str) -> dict:
     if metadata.get("type") != "game":
         _log.error("Refusing to start %s: missing or invalid game sidecar", gameid)
         return None
-    if not ensure_app_venv(gameid):
-        _log.error("Failed to set up virtualenv for game %s", gameid)
+    if not app_venv_ready(gameid):
+        _log.error("Refusing to start game %s: virtualenv is not ready", gameid)
         return None
     if str(gameid or "").strip() == "pico8":
         _sync_pico8_favourites_if_configured()

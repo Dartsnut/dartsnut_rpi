@@ -88,7 +88,7 @@ test -f apps/mygame/.dartsnut_backend.json && echo "backend sidecar OK"
 python -m json.tool apps/mygame/.dartsnut_backend.json >/dev/null && echo "sidecar valid JSON"
 ```
 
-The runtime creates a dedicated virtualenv at `apps/<game_id>/.venv` automatically on first download or launch. Apps without their own `pyproject.toml` receive default game dependencies from the firmware templates.
+The runtime creates a dedicated virtualenv at `apps/<game_id>/.venv` when a game is downloaded or updated. Apps without their own `pyproject.toml` receive default game dependencies from the firmware templates. An existing `pyproject.toml` is never modified.
 
 Optional manual venv setup:
 
@@ -123,7 +123,7 @@ Machine UI launch behavior:
   - script: `main.py`
   - working directory (`cwd`): `apps/<game_id>/`
 
-Each game has its own virtualenv under `apps/<game_id>/.venv`. If the app ships a `pyproject.toml`, that file defines dependencies; otherwise the firmware installs default game dependencies on first download or launch.
+Each game has its own virtualenv under `apps/<game_id>/.venv`. If the app ships a `pyproject.toml`, that file defines dependencies and remains unchanged; otherwise the firmware creates one from the default game dependencies during download or update.
 
 If the game does not appear:
 

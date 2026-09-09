@@ -16,6 +16,10 @@ class _Process:
         return None
 
 
+def _unexpected_ensure_app_venv(*_args, **_kwargs):
+    raise AssertionError("launch must not run ensure_app_venv")
+
+
 def test_start_page_process_keeps_page_and_placeholder_when_widget_missing(monkeypatch):
     requested = []
 
@@ -68,7 +72,7 @@ def test_start_page_process_marks_spawned_widget_loading_until_first_frame(
 
     monkeypatch.setattr(wl.shared_memory, "SharedMemory", _shared_memory)
     monkeypatch.setattr("core.app_env.app_venv_ready", lambda _widget_id: True)
-    monkeypatch.setattr(wl, "ensure_app_venv", lambda _widget_id: True)
+    monkeypatch.setattr(wl, "ensure_app_venv", _unexpected_ensure_app_venv)
     monkeypatch.setattr(wl, "process_widget_fields", lambda _widget_id, fields: fields)
     monkeypatch.setattr(wl, "app_python_command", lambda *_args: ["python", "main.py"])
     monkeypatch.setattr(wl, "get_user_data_store_path", lambda _widget_id: "/tmp/data.json")
@@ -139,7 +143,7 @@ def test_restart_widget_process_starts_fresh_loading_cycle(monkeypatch, tmp_path
 
     monkeypatch.setattr(wl.shared_memory, "SharedMemory", _shared_memory)
     monkeypatch.setattr("core.app_env.app_venv_ready", lambda _widget_id: True)
-    monkeypatch.setattr(wl, "ensure_app_venv", lambda _widget_id: True)
+    monkeypatch.setattr(wl, "ensure_app_venv", _unexpected_ensure_app_venv)
     monkeypatch.setattr(wl, "process_widget_fields", lambda _widget_id, fields: fields)
     monkeypatch.setattr(wl, "app_python_command", lambda *_args: ["python", "main.py"])
     monkeypatch.setattr(wl, "get_user_data_store_path", lambda _widget_id: "/tmp/data.json")

@@ -359,9 +359,6 @@ def restart_widget_process(
             widget_id,
         )
         return
-    if not ensure_app_venv(widget_id):
-        _log.error("Failed to set up virtualenv for widget %s", widget_id)
-        return
     try:
         page_uuid = page["uuid"]
         shm_name = f"widget_{page_uuid}_{widget_index}_shm"
@@ -605,18 +602,6 @@ def start_page_process(page: dict) -> dict:
                 "widget: skipping launch widget_id=%s reason=venv_not_ready",
                 widget["id"],
             )
-            widgets.append(
-                {
-                    "process": None,
-                    "shm": None,
-                    "widget": widget,
-                    "loading": False,
-                    "has_small_widget": None,
-                }
-            )
-            continue
-        if not ensure_app_venv(widget["id"]):
-            _log.error("Failed to set up virtualenv for widget %s", widget["id"])
             widgets.append(
                 {
                     "process": None,

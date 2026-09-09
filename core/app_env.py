@@ -21,8 +21,6 @@ _log = logging.getLogger(__name__)
 
 DEFAULTS_DIR = Path(__file__).resolve().parent / "app_defaults"
 STAMP_FILENAME = ".dartsnut_stamp"
-MANAGED_PYPROJECT_HEADER = "# Dartsnut managed default app dependencies"
-TARBALL_PYPROJECT_MARKER = ".dartsnut_tarball_pyproject"
 
 
 def read_app_type(app_id: str) -> str | None:
@@ -71,10 +69,8 @@ def _stamp_payload(app_id: str) -> str:
     app_type = read_app_type(app_id)
     if app_type is None:
         raise ValueError(f"Missing or invalid backend metadata for {app_id!r}")
-    template = _template_path(app_type)
-    template_fp = template.read_text(encoding="utf-8")
     version = _read_backend_version(app_id)
-    return f"{content}\n---\n{template_fp}\n---\n{version}"
+    return f"{content}\n---\n{app_type}\n---\n{version}"
 
 
 def _compute_stamp(app_id: str) -> str:
@@ -95,31 +91,16 @@ def app_venv_ready(app_id: str) -> bool:
         return False
 
 
-def _is_managed_default_pyproject(path: str) -> bool:
-    try:
-        with open(path, encoding="utf-8") as f:
-            return f.readline().startswith(MANAGED_PYPROJECT_HEADER)
-    except OSError:
-        return False
-
-
 def _materialize_pyproject(app_id: str, app_type: str) -> None:
     dest = _pyproject_path(app_id)
-    template = _template_path(app_type)
-    template_text = template.read_text(encoding="utf-8")
-    if os.path.isfile(dest):
-        marker = os.path.join(app_dir(app_id), TARBALL_PYPROJECT_MARKER)
-        if os.path.isfile(marker):
-            return
-        if not _is_managed_default_pyproject(dest):
-            return
-        with open(dest, encoding="utf-8") as f:
-            if f.read() == template_text:
-                return
-        shutil.copy2(template, dest)
-        _log.info("Refreshed default pyproject.toml for %s (type=%s)", app_id, app_type)
+    if os.path.lexists(dest):
         return
-    shutil.copy2(template, dest)
+    template_content = _template_path(app_type).read_bytes()
+    try:
+        with open(dest, "xb") as f:
+            f.write(template_content)
+    except FileExistsError:
+        return
     _log.info("Materialized default pyproject.toml for %s (type=%s)", app_id, app_type)
 
 
@@ -343,18 +324,11 @@ def install_app_tarball(tar_path: str, app_id: str) -> str:
                 tar.extractall(extract_dir, members=members)
 
         source_dir = _payload_source_dir(extract_dir)
-        tarball_has_pyproject = os.path.isfile(
-            os.path.join(source_dir, "pyproject.toml")
-        )
         shutil.copytree(
             source_dir,
             prepared_dir,
-            ignore=shutil.ignore_patterns(
-                "._*", "__MACOSX", TARBALL_PYPROJECT_MARKER
-            ),
+            ignore=shutil.ignore_patterns("._*", "__MACOSX"),
         )
-        if tarball_has_pyproject:
-            Path(prepared_dir, TARBALL_PYPROJECT_MARKER).touch()
 
         backup_dir = None
         if os.path.exists(target_dir):

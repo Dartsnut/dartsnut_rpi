@@ -82,7 +82,7 @@ def test_app_python_command_path(monkeypatch, tmp_path):
     assert cmd[1:] == ["main.py", "--shm", "x"]
 
 
-def test_materialize_refreshes_managed_pyproject_when_template_changes(monkeypatch, tmp_path):
+def test_ensure_app_venv_never_modifies_existing_pyproject(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     app_dir = tmp_path / "apps" / "clock"
     app_dir.mkdir(parents=True)
@@ -109,9 +109,16 @@ def test_materialize_refreshes_managed_pyproject_when_template_changes(monkeypat
     monkeypatch.setattr(app_env, "_uv_sync", _fake_sync)
     assert app_env.ensure_app_venv("clock") is True
     assert sync_calls == ["clock"]
-    refreshed = (app_dir / "pyproject.toml").read_text(encoding="utf-8")
-    assert '"pydartsnut==1.4.0"' in refreshed
-    assert "aiohttp==" in refreshed
+    assert (app_dir / "pyproject.toml").read_text(encoding="utf-8") == (
+        "# Dartsnut managed default app dependencies.\n"
+        'dependencies = ["old==1.0.0"]\n'
+    )
+
+    def _unexpected_template_path(_app_type):
+        raise AssertionError("existing pyproject must not depend on default template")
+
+    monkeypatch.setattr(app_env, "_template_path", _unexpected_template_path)
+    assert app_env.app_venv_ready("clock") is True
 
 
 def test_ensure_app_venv_uv_failure(monkeypatch, tmp_path):
