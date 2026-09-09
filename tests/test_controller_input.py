@@ -449,3 +449,47 @@ def test_bluetooth_controller_identity_ignores_keyboard_and_wired_joystick(tmp_p
     assert _bluetooth_controller_identity(
         "/dev/input/js0", sysfs_root=sysfs
     ) is None
+
+
+def test_controller_slots_reuse_first_free_and_prefer_reconnect_identity():
+    identities = {
+        f"/dev/input/js{i}": f"pad-{i}" for i in range(6)
+    }
+    manager = ControllerInputManager(input_device_identity=identities.get)
+    for i in range(4):
+        manager._register_controller_path(f"/dev/input/js{i}")
+    assert [row["slot"] for row in manager.get_controller_states()] == [0, 1, 2, 3]
+
+    manager._unregister_controller_path("/dev/input/js1")
+    manager._register_controller_path("/dev/input/js4")
+    slots = {row["identity"]: row["slot"] for row in manager.get_controller_states()}
+    assert slots["pad-4"] == 1
+
+    manager._unregister_controller_path("/dev/input/js4")
+    manager._register_controller_path("/dev/input/js1")
+    slots = {row["identity"]: row["slot"] for row in manager.get_controller_states()}
+    assert slots["pad-1"] == 1
+
+
+def test_left_stick_axes_are_published_and_dpad_does_not_overwrite(monkeypatch):
+    js = _FakeInputFile([
+        _js_axis(0, 12000),
+        _js_axis(1, -8000),
+        _js_axis(6, -32767),
+    ])
+    manager = _manager(monkeypatch, js_files={"/dev/input/js0": js})
+    manager._input_device_identity = lambda _path: "pad"
+
+    result = manager.poll(_Dartsnut(), consume_app_controls=True)
+    state = manager.get_controller_states()[0]
+    assert state["axes"]["x"] == pytest.approx(12000 / 32767.0)
+    assert state["axes"]["y"] == pytest.approx(-8000 / 32767.0)
+    assert result.current["btn_left"] is True
+
+
+def test_evdev_axis_calibration_normalizes_unsigned_ranges():
+    manager = ControllerInputManager()
+    manager._ev_abs_ranges[("/dev/input/event0", ABS_X)] = (0, 255)
+    assert manager._normalize_evdev_axis("/dev/input/event0", ABS_X, 0) == -1.0
+    assert manager._normalize_evdev_axis("/dev/input/event0", ABS_X, 255) == 1.0
+    assert manager._normalize_evdev_axis("/dev/input/event0", ABS_X, 127) == pytest.approx(-1 / 255)
