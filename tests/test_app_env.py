@@ -73,6 +73,21 @@ def test_materialize_game_pyproject_and_stamp(monkeypatch, tmp_path):
     assert app_env.app_venv_ready("chess") is False
 
 
+def test_app_venv_ready_accepts_legacy_stamp_without_modifying_it(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    app_dir = tmp_path / "apps" / "fruithavoc"
+    python = app_dir / ".venv" / "bin" / "python"
+    python.parent.mkdir(parents=True)
+    python.write_text("", encoding="utf-8")
+    (app_dir / "main.py").write_text("pass\n", encoding="utf-8")
+    legacy_stamp = "a" * 64
+    stamp = app_dir / ".venv" / app_env.STAMP_FILENAME
+    stamp.write_text(legacy_stamp, encoding="utf-8")
+
+    assert app_env.app_venv_ready("fruithavoc") is True
+    assert stamp.read_text(encoding="utf-8") == legacy_stamp
+
+
 def test_app_python_command_path(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     from core.helpers import app_python_command

@@ -21,6 +21,7 @@ _log = logging.getLogger(__name__)
 
 DEFAULTS_DIR = Path(__file__).resolve().parent / "app_defaults"
 STAMP_FILENAME = ".dartsnut_stamp"
+STAMP_VERSION = "v2:"
 
 
 def read_app_type(app_id: str) -> str | None:
@@ -86,7 +87,12 @@ def app_venv_ready(app_id: str) -> bool:
     try:
         with open(stamp_path, encoding="utf-8") as f:
             stored = f.read().strip()
-        return stored == _compute_stamp(app_id)
+        if stored.startswith(STAMP_VERSION):
+            return stored == f"{STAMP_VERSION}{_compute_stamp(app_id)}"
+        # Pre-v2 stamps included firmware template contents. Their hash cannot
+        # be reproduced after a device upgrade, but the existing venv remains
+        # valid until the next app download/update replaces it with a v2 stamp.
+        return len(stored) == 64 and all(char in "0123456789abcdef" for char in stored)
     except (OSError, ValueError):
         return False
 
@@ -108,7 +114,7 @@ def _write_stamp(app_id: str) -> None:
     stamp_path = _stamp_path(app_id)
     os.makedirs(os.path.dirname(stamp_path), exist_ok=True)
     with open(stamp_path, "w", encoding="utf-8") as f:
-        f.write(_compute_stamp(app_id))
+        f.write(f"{STAMP_VERSION}{_compute_stamp(app_id)}")
 
 
 def _stderr_has_uv_root_cache_error(stderr: str | None) -> bool:
