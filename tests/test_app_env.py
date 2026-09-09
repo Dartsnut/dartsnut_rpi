@@ -110,7 +110,7 @@ def test_materialize_refreshes_managed_pyproject_when_template_changes(monkeypat
     assert app_env.ensure_app_venv("clock") is True
     assert sync_calls == ["clock"]
     refreshed = (app_dir / "pyproject.toml").read_text(encoding="utf-8")
-    assert "pydartsnut==" in refreshed
+    assert '"pydartsnut==1.4.0"' in refreshed
     assert "aiohttp==" in refreshed
 
 
