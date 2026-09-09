@@ -190,6 +190,53 @@ def test_download_app_rejects_url_not_matching_backend(tmp_path, monkeypatch):
     assert result["error_code"] == "3001"
 
 
+def test_download_app_reports_venv_setup_failure(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "apps").mkdir()
+
+    class _InfoResp:
+        status_code = 200
+
+        @staticmethod
+        def json():
+            return {
+                "data": {
+                    "game_id": "chess",
+                    "version": "2.0.0",
+                    "game_download_url": "https://example.com/chess.tar.gz",
+                    "game_download_md5": "deadbeef",
+                }
+            }
+
+    monkeypatch.setattr(fops.requests, "get", lambda *_a, **_k: _InfoResp())
+
+    def _download(_command):
+        (tmp_path / "downloads").mkdir(exist_ok=True)
+        (tmp_path / "downloads" / "chess.tar.gz").write_bytes(b"payload")
+        return 0
+
+    monkeypatch.setattr(fops.os, "system", _download)
+    monkeypatch.setattr(
+        fops.os,
+        "popen",
+        lambda _command: type("P", (), {"read": lambda self: "deadbeef"})(),
+    )
+    monkeypatch.setattr(
+        fops,
+        "install_app_tarball",
+        lambda *_args: str(tmp_path / "apps" / "chess"),
+    )
+    monkeypatch.setattr(fops, "ensure_app_venv", lambda _game_id: False)
+    fops._DOWNLOAD_KEYS_IN_FLIGHT.clear()
+
+    result = fops.download_app(
+        "https://example.com/chess.tar.gz", "deadbeef", game_id="chess"
+    )
+
+    assert result["error_code"] == "4001"
+    assert result["error"] == "Virtualenv setup failed (40-01)"
+
+
 def test_download_game_worker_with_url_installs_archive_into_game_id_folder(
     tmp_path, monkeypatch
 ):

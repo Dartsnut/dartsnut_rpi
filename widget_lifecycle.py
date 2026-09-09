@@ -161,6 +161,7 @@ def _download_app_once(widget_id: str, url: str, md5: str, download_info: dict |
             write_app_metadata(widget_id, _widget_metadata_from_download_info(widget_id, download_info))
         if not ensure_app_venv_after_extract(download_path, url=url, app_id=str(widget_id)):
             _log.warning("download_app: venv setup failed for url=%s", url)
+            return False
         return True
     except Exception as e:
         _log.error("Error downloading app: %s", e)
