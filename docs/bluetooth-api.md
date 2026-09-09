@@ -37,7 +37,7 @@ The firmware exposes a Nordic UART–style GATT service:
 
 **Advertising name:**
 
-- The device advertises using the `model` field from `device.json` suffixed with the last two octets of the BLE MAC (e.g. `PixelDart-eeff` or `PixelBoard-a1b2`), so each device has a unique name when scanning; apps can filter by model prefix or display the suffix.
+- The device advertises using its USB-detected hardware model suffixed with the last two octets of the BLE MAC (e.g. `PixelDart-eeff` or `PixelBoard-a1b2`), so each device has a unique name when scanning; apps can filter by model prefix or display the suffix. The `model` field in `device.json` does not control this name.
 
 ---
 
@@ -402,7 +402,7 @@ On failure to reconnect:
 }
 ```
 
-Exact fields within `info` mirror the `device.json` structure plus a computed `mac_address`.
+Fields within `info` mirror the `device.json` structure plus a computed `mac_address`; `model` is replaced with the USB-detected hardware model.
 
 **Error responses:**
 
@@ -476,4 +476,3 @@ If the payload is not valid JSON, the device returns:
 - **Debouncing:** Avoid spamming commands (e.g. repeated `scan_wifi` or `wifi_status` in tight loops). Implement client‑side debouncing or cooldowns.
 - **Error handling:** Always check for `error` and `error_code` fields in responses. Use `error_code` for programmatic handling and display the `error` string to users.
 - **Transport choice:** Prefer BLE for **onboarding and recovery** (when the device may not yet be connected to Wi‑Fi). After Wi‑Fi is configured and reachable, prefer the WebSocket API for richer operations and higher throughput.
-

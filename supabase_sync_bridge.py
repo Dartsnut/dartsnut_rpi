@@ -13,7 +13,10 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, Optional
 
-from runtime.pixeldarts_hardware import resolve_pixeldarts_hardware_version
+from runtime.pixeldarts_hardware import (
+    resolve_device_model,
+    resolve_pixeldarts_hardware_version,
+)
 from runtime.brightness import normalize_inbound_brightness
 from runtime.sync.engine import SyncEngine
 from runtime.sync.outbox import SyncOutbox
@@ -289,6 +292,8 @@ def _sanitize_device_info_patch(value: Any) -> Optional[Dict[str, Any]]:
     if not isinstance(value, dict):
         return None
     out = {k: value[k] for k in _FIRMWARE_WRITABLE_DEVICE_INFO if k in value}
+    if "model" in out:
+        out["model"] = resolve_device_model()
     return out or None
 
 
@@ -656,7 +661,7 @@ def _build_initial_state(device_info: Dict[str, Any]) -> Dict[str, Any]:
     device_meta = {
         "id": resolved_device_id,
         "sn": device_info.get("serial", ""),
-        "model": device_info.get("model", ""),
+        "model": resolve_device_model(),
         "name": device_info.get("name", ""),
     }
     if hardware_version:
@@ -801,11 +806,12 @@ def _merge_remote_and_local(remote: Dict[str, Any]) -> Dict[str, Any]:
     merged_info = merged.get("device_info")
     if not isinstance(merged_info, dict):
         merged_info = {}
-    if local_info_id and not str(merged_info.get("id", "") or "").strip():
+    else:
         merged_info = dict(merged_info)
+    merged_info["model"] = resolve_device_model()
+    if local_info_id and not str(merged_info.get("id", "") or "").strip():
         merged_info["id"] = local_info_id
-    if merged_info:
-        merged["device_info"] = merged_info
+    merged["device_info"] = merged_info
     return merged
 
 

@@ -40,7 +40,11 @@ from python_websocket.file_operations import cancel_game_download
 
 import assets
 from domain.app_context import AppContext
-from runtime.pixeldarts_hardware import is_pixelboard_device
+from runtime.pixeldarts_hardware import (
+    is_pixelboard_device,
+    resolve_device_model,
+    resolve_pixeldarts_hardware_version,
+)
 from states import MenuState, WidgetState, GameSelectState, InGameState, SettingsState
 from widget_lifecycle import (
     init_pages,
@@ -79,7 +83,6 @@ from runtime.bootstrap import start_background_subsystems
 from runtime.logging_config import configure_logging
 from runtime.websocket_service_registry import build_default_websocket_registry
 from runtime.sideload_session import SideloadSessionManager
-from runtime.pixeldarts_hardware import resolve_pixeldarts_hardware_version
 from runtime.brightness import (
     clamp_brightness_level,
     migrate_brightness_file,
@@ -243,11 +246,11 @@ def get_device_info():
                 base = json.load(file)
             get_device_info._cached_device_info = base
             get_device_info._last_mtime = os.path.getmtime(file_path)
+        merged = dict(base)
         if hardware_version:
-            merged = dict(base)
             merged["hardware_version"] = hardware_version
-            return merged
-        return base
+        merged["model"] = resolve_device_model()
+        return merged
     except Exception:
         return {}
 

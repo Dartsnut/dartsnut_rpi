@@ -21,6 +21,7 @@ def test_is_pixeldart_device_true_when_live_lsusb_lists_pixeldarts(monkeypatch):
 
     assert hw.is_pixeldart_device() is True
     assert hw.is_pixelboard_device() is False
+    assert hw.resolve_device_model() == "PixelDart"
 
 
 def test_is_pixeldart_device_ignores_cached_hardware_when_live_lsusb_has_no_pixeldarts(
@@ -39,6 +40,7 @@ def test_is_pixeldart_device_ignores_cached_hardware_when_live_lsusb_has_no_pixe
 
     assert hw.is_pixeldart_device() is False
     assert hw.is_pixelboard_device() is True
+    assert hw.resolve_device_model() == "PixelBoard"
 
 
 def test_resolve_prefers_lsusb_over_stale_cache(tmp_path, monkeypatch):

@@ -1,23 +1,23 @@
 from runtime import bluetooth_identity
 
 
-def test_build_bluetooth_local_name_uses_model_and_normalized_mac_suffix():
+def test_build_bluetooth_local_name_uses_hardware_model_and_normalized_mac_suffix(
+    monkeypatch,
+):
+    monkeypatch.setattr(bluetooth_identity, "resolve_device_model", lambda: "PixelBoard")
     assert bluetooth_identity.build_bluetooth_local_name(
         {"model": "PixelDart"},
         "AA:BB:CC:DD:EE:FF",
-    ) == "PixelDart-eeff"
-    assert bluetooth_identity.build_bluetooth_local_name(
-        {"model": "PixelBoard"},
-        "AABBCCDDEEFF",
     ) == "PixelBoard-eeff"
 
 
-def test_build_bluetooth_local_name_falls_back_to_dartsnut_and_zero_suffix():
-    assert bluetooth_identity.build_bluetooth_local_name({}, "bad") == "Dartsnut-0000"
+def test_build_bluetooth_local_name_normalizes_mac_suffix(monkeypatch):
+    monkeypatch.setattr(bluetooth_identity, "resolve_device_model", lambda: "PixelDart")
+    assert bluetooth_identity.build_bluetooth_local_name({}, "bad") == "PixelDart-0000"
     assert bluetooth_identity.build_bluetooth_local_name(
         {"model": "  "},
         "AA:BB:CC:DD:EE:FF",
-    ) == "Dartsnut-eeff"
+    ) == "PixelDart-eeff"
 
 
 def test_normalize_bluetooth_adapter_address_accepts_common_formats():
@@ -55,6 +55,7 @@ def test_resolve_bluetooth_device_id_prefers_device_mac_then_adapter(monkeypatch
 
 
 def test_resolve_bluetooth_local_name_prefers_device_ble_mac(monkeypatch):
+    monkeypatch.setattr(bluetooth_identity, "resolve_device_model", lambda: "PixelBoard")
     monkeypatch.setattr(
         bluetooth_identity,
         "get_bluetooth_adapter_address",
@@ -62,7 +63,7 @@ def test_resolve_bluetooth_local_name_prefers_device_ble_mac(monkeypatch):
     )
     assert bluetooth_identity.resolve_bluetooth_local_name(
         {"model": "PixelDart", "ble_mac": "AA:BB:CC:DD:EE:FF"}
-    ) == "PixelDart-eeff"
+    ) == "PixelBoard-eeff"
 
 
 def test_resolve_bluetooth_local_name_returns_none_without_adapter(monkeypatch):
