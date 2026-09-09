@@ -152,6 +152,7 @@ def test_ensure_app_venv_uv_failure(monkeypatch, tmp_path):
 
     monkeypatch.setattr(app_env, "_uv_sync", _fail_sync)
     assert app_env.ensure_app_venv("broken") is False
+    assert app_env.app_venv_setup_failed("broken") is True
 
 
 def test_ensure_app_venv_removes_partial_venv_before_sync(monkeypatch, tmp_path):

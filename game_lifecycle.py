@@ -18,7 +18,12 @@ from core.helpers import (
     subprocess_launch_kwargs,
     terminate_process_group,
 )
-from core.app_env import app_venv_ready, ensure_app_venv, install_app_tarball
+from core.app_env import (
+    app_venv_ready,
+    app_venv_setup_failed,
+    ensure_app_venv,
+    install_app_tarball,
+)
 from core.app_metadata import read_app_metadata, resolve_app_metadata, write_app_metadata
 from core.retry import retry_with_backoff
 from runtime.api_token_store import build_api_headers
@@ -268,6 +273,8 @@ def local_game_version_matches(gameid: str, remote_version: str) -> bool:
     game_path = os.path.join(os.getcwd(), "apps", gameid)
     if not os.path.isdir(game_path):
         return False
+    if app_venv_setup_failed(gameid):
+        return False
     local = get_local_game_version(gameid)
     if not local:
         return False
@@ -378,11 +385,15 @@ def ensure_game_downloaded(gameid: str, remote_version: str = "") -> bool:
     local_version = ""
     if os.path.isdir(game_path):
         if not expected_version:
-            if normalized_gameid == "pico8":
-                _sync_pico8_favourites_if_configured()
-            return True
+            if not app_venv_setup_failed(gameid):
+                if normalized_gameid == "pico8":
+                    _sync_pico8_favourites_if_configured()
+                return True
         local_version = get_local_game_version(gameid)
-        if compare_game_versions(local_version, expected_version) >= 0:
+        if (
+            not app_venv_setup_failed(gameid)
+            and compare_game_versions(local_version, expected_version) >= 0
+        ):
             if local_version != expected_version:
                 _log.info(
                     "Game %s local version %s >= target %s; treating as up to date",

@@ -22,6 +22,7 @@ _log = logging.getLogger(__name__)
 DEFAULTS_DIR = Path(__file__).resolve().parent / "app_defaults"
 STAMP_FILENAME = ".dartsnut_stamp"
 STAMP_VERSION = "v2:"
+FAILED_SETUP_FILENAME = ".dartsnut_venv_failed"
 
 
 def read_app_type(app_id: str) -> str | None:
@@ -59,6 +60,29 @@ def _venv_dir(app_id: str) -> str:
 
 def _stamp_path(app_id: str) -> str:
     return os.path.join(app_dir(app_id), ".venv", STAMP_FILENAME)
+
+
+def _failed_setup_path(app_id: str) -> str:
+    return os.path.join(app_dir(app_id), FAILED_SETUP_FILENAME)
+
+
+def app_venv_setup_failed(app_id: str) -> bool:
+    """True when latest download/update could not prepare its virtualenv."""
+    return os.path.isfile(_failed_setup_path(app_id))
+
+
+def _mark_app_venv_setup_failed(app_id: str) -> None:
+    try:
+        Path(_failed_setup_path(app_id)).touch()
+    except OSError:
+        pass
+
+
+def _clear_app_venv_setup_failed(app_id: str) -> None:
+    try:
+        os.remove(_failed_setup_path(app_id))
+    except FileNotFoundError:
+        pass
 
 
 def _stamp_payload(app_id: str) -> str:
@@ -193,14 +217,17 @@ def ensure_app_venv(app_id: str, *, force: bool = False) -> bool:
     main_py = os.path.join(app_dir(app_id), "main.py")
     if not os.path.isfile(main_py):
         _log.warning("ensure_app_venv: missing main.py for %s", app_id)
+        _mark_app_venv_setup_failed(app_id)
         return False
 
     if not force and app_venv_ready(app_id):
+        _clear_app_venv_setup_failed(app_id)
         return True
 
     app_type = read_app_type(app_id)
     if app_type is None:
         _log.warning("ensure_app_venv: missing or invalid backend metadata for %s", app_id)
+        _mark_app_venv_setup_failed(app_id)
         return False
     started = time.monotonic()
     try:
@@ -208,6 +235,7 @@ def ensure_app_venv(app_id: str, *, force: bool = False) -> bool:
         _remove_invalid_venv(app_id)
         _uv_sync(app_id)
         _write_stamp(app_id)
+        _clear_app_venv_setup_failed(app_id)
         _log.info(
             "ensure_app_venv: ready app_id=%s type=%s elapsed=%.1fs",
             app_id,
@@ -216,6 +244,7 @@ def ensure_app_venv(app_id: str, *, force: bool = False) -> bool:
         )
         return True
     except subprocess.CalledProcessError as e:
+        _mark_app_venv_setup_failed(app_id)
         stderr = (e.stderr or "").strip()
         _log.error(
             "ensure_app_venv: uv sync failed app_id=%s: %s%s",
@@ -225,6 +254,7 @@ def ensure_app_venv(app_id: str, *, force: bool = False) -> bool:
         )
         return False
     except Exception as e:
+        _mark_app_venv_setup_failed(app_id)
         _log.error("ensure_app_venv: failed app_id=%s: %s", app_id, e)
         return False
 

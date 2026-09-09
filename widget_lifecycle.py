@@ -25,7 +25,12 @@ from core.helpers import (
     signal_process_group,
     terminate_process_group,
 )
-from core.app_env import ensure_app_venv, ensure_app_venv_after_extract, install_app_tarball
+from core.app_env import (
+    app_venv_setup_failed,
+    ensure_app_venv,
+    ensure_app_venv_after_extract,
+    install_app_tarball,
+)
 from core.app_metadata import read_app_metadata, resolve_app_metadata, write_app_metadata
 from core.retry import retry_with_backoff
 from domain.app_context import AppContext
@@ -87,7 +92,11 @@ def _widget_metadata_from_download_info(widget_id: str, data: dict) -> dict:
 def check_and_update_widget_version(widget_id: str):
     """Return (needs_update: bool, download_info: dict or None)."""
     try:
-        local_version = str(read_app_metadata(widget_id).get("version") or "") or None
+        local_version = (
+            str(read_app_metadata(widget_id).get("version") or "") or None
+            if not app_venv_setup_failed(widget_id)
+            else None
+        )
         try:
             response = requests.get(
                 "https://api.dartsnut.com/v1/mobile/widget/get-download-info",

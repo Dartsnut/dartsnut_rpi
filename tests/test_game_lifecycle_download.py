@@ -328,6 +328,14 @@ def test_local_game_version_matches_true_when_local_is_newer(monkeypatch):
     assert local_game_version_matches("chess", "2.0.0") is True
 
 
+def test_local_game_version_does_not_match_after_venv_setup_failure(monkeypatch):
+    monkeypatch.setattr("game_lifecycle.os.path.isdir", lambda _path: True)
+    monkeypatch.setattr("game_lifecycle.get_local_game_version", lambda _gid: "2.0.0")
+    monkeypatch.setattr("game_lifecycle.app_venv_setup_failed", lambda _gid: True)
+
+    assert local_game_version_matches("chess", "2.0.0") is False
+
+
 def test_ensure_game_downloaded_skips_download_when_local_is_newer(monkeypatch):
     called = {"requests": 0, "download": 0}
 
