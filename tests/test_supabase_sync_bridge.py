@@ -58,6 +58,7 @@ def test_current_presence_user_id_keeps_opaque_token_anonymous(monkeypatch):
 # Initial-state construction (happy path -> fallback identity)
 def test_build_initial_state_includes_remote_parity_fields(monkeypatch):
     monkeypatch.setattr(ssb.os.path, "isfile", lambda _p: False)
+    monkeypatch.setattr(ssb, "resolve_device_model", lambda: "PixelBoard")
 
     state = ssb._build_initial_state(
         {
@@ -98,6 +99,15 @@ def test_build_initial_state_includes_remote_parity_fields(monkeypatch):
         "name": "Kitchen",
     }
     assert state["firmware"] == {"version": "1.2.3", "update": False}
+
+
+def test_build_initial_state_uses_hardware_model_over_device_json(monkeypatch):
+    monkeypatch.setattr(ssb.os.path, "isfile", lambda _p: False)
+    monkeypatch.setattr(ssb, "resolve_device_model", lambda: "PixelBoard")
+
+    state = ssb._build_initial_state({"model": "PixelDart"})
+
+    assert state["device_info"]["model"] == "PixelBoard"
 
 
 def test_build_initial_state_games_match_sync_visible_local_catalog(
@@ -172,7 +182,8 @@ def test_coerce_pages_games_lists_does_not_invent_bluetooth():
     assert "bluetooth" not in out
 
 
-def test_sanitize_firmware_partial_patch_drops_read_only_fields():
+def test_sanitize_firmware_partial_patch_drops_read_only_fields(monkeypatch):
+    monkeypatch.setattr(ssb, "resolve_device_model", lambda: "PixelBoard")
     out = ssb._sanitize_firmware_partial_patch(
         {
             "brightness": 70,
@@ -198,7 +209,7 @@ def test_sanitize_firmware_partial_patch_drops_read_only_fields():
         "device_info": {
             "id": "AA:BB:CC:DD:EE:FF",
             "sn": "S1",
-            "model": "PixelDart",
+            "model": "PixelBoard",
             "hardware_version": "2a",
         },
         "firmware": {"version": "1.2.3", "update": False},
@@ -311,9 +322,21 @@ def test_publish_device_state_update_sanitizes_partial_payload(monkeypatch):
 
 def test_merge_remote_and_local_preserves_device_id(monkeypatch):
     monkeypatch.setattr(ssb.os.path, "isfile", lambda _p: False)
-    monkeypatch.setattr(ssb, "_build_initial_state", lambda _d: {"device_info": {"id": "AA:BB:CC:DD:EE:FF"}})
-    merged = ssb._merge_remote_and_local({"pages": None, "games": None})
+    monkeypatch.setattr(ssb, "resolve_device_model", lambda: "PixelBoard")
+    monkeypatch.setattr(
+        ssb,
+        "_build_initial_state",
+        lambda _d: {"device_info": {"id": "AA:BB:CC:DD:EE:FF"}},
+    )
+    merged = ssb._merge_remote_and_local(
+        {
+            "pages": None,
+            "games": None,
+            "device_info": {"model": "PixelDart"},
+        }
+    )
     assert merged["device_info"]["id"] == "AA:BB:CC:DD:EE:FF"
+    assert merged["device_info"]["model"] == "PixelBoard"
     assert merged["pages"] == []
     assert merged["games"] == []
     assert merged["last_update_source"] == "supabase_bridge"
@@ -370,6 +393,7 @@ def test_load_device_json_reads_device_json(tmp_path, monkeypatch):
 def test_request_device_reset_state_includes_device_info_from_file(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(ssb, "resolve_pixeldarts_hardware_version", lambda: "")
+    monkeypatch.setattr(ssb, "resolve_device_model", lambda: "PixelDart")
     with open(tmp_path / "device.json", "w", encoding="utf-8") as f:
         json.dump(
             {
@@ -512,6 +536,7 @@ def test_build_initial_state_prefers_lsusb_over_stale_device_json(monkeypatch):
 def test_build_initial_state_adds_hardware_version_when_missing(monkeypatch):
     monkeypatch.setattr(ssb.os.path, "isfile", lambda _p: False)
     monkeypatch.setattr(ssb, "resolve_pixeldarts_hardware_version", lambda: "444e")
+    monkeypatch.setattr(ssb, "resolve_device_model", lambda: "PixelBoard")
 
     state = ssb._build_initial_state(
         {

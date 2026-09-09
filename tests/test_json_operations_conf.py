@@ -74,6 +74,7 @@ def test_get_device_info_includes_cached_pixeldarts_hardware_version(tmp_path, m
         return _R()
 
     monkeypatch.setattr(json_operations, "get_remote_sync", lambda: _RemoteSync())
+    monkeypatch.setattr(json_operations, "resolve_device_model", lambda: "PixelDart")
     monkeypatch.setattr(hw, "subprocess", json_operations.subprocess)
     monkeypatch.setattr(json_operations.subprocess, "check_output", fake_check_output)
     monkeypatch.setattr(json_operations.subprocess, "run", fake_run)
@@ -82,6 +83,7 @@ def test_get_device_info_includes_cached_pixeldarts_hardware_version(tmp_path, m
     second = json_operations.get_device_info()
 
     assert first["device_info"]["hardware_version"] == "444e"
+    assert first["device_info"]["model"] == "PixelDart"
     assert second["device_info"]["hardware_version"] == "444e"
     assert calls["lsusb"] == 2
 
@@ -118,6 +120,7 @@ def test_get_device_info_prefers_lsusb_over_stale_cache(tmp_path, monkeypatch):
 
     result = json_operations.get_device_info()
     assert result["device_info"]["hardware_version"] == "444f"
+    assert result["device_info"]["model"] == "PixelDart"
     assert json.loads((tmp_path / ".hardware_version.json").read_text()) == {
         "hardware_version": "444f"
     }
@@ -145,12 +148,14 @@ def test_get_device_info_uses_existing_cached_hardware_version_when_lsusb_fails(
         return _R()
 
     monkeypatch.setattr(json_operations, "get_remote_sync", lambda: _RemoteSync())
+    monkeypatch.setattr(json_operations, "resolve_device_model", lambda: "PixelBoard")
     monkeypatch.setattr(hw, "subprocess", json_operations.subprocess)
     monkeypatch.setattr(json_operations.subprocess, "check_output", fake_check_output)
     monkeypatch.setattr(json_operations.subprocess, "run", fake_run)
 
     result = json_operations.get_device_info()
     assert result["device_info"]["hardware_version"] == "444e"
+    assert result["device_info"]["model"] == "PixelBoard"
 
 
 
