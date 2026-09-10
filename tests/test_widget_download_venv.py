@@ -79,6 +79,35 @@ def test_download_app_retries_on_transient_wget_failure(monkeypatch, tmp_path):
     assert attempts["wget"] == 3
 
 
+def test_download_app_fails_when_venv_setup_fails(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "apps").mkdir()
+    (tmp_path / "downloads").mkdir()
+    download_path = tmp_path / "downloads" / "mygame.tar.gz"
+
+    monkeypatch.setattr(
+        wl,
+        "install_app_tarball",
+        lambda *_args: str(tmp_path / "apps" / "clock"),
+    )
+    monkeypatch.setattr(
+        wl, "ensure_app_venv_after_extract", lambda *_args, **_kwargs: False
+    )
+
+    def _run(cmd, **kwargs):
+        if cmd[0] == "wget":
+            download_path.write_bytes(b"payload")
+            return subprocess.CompletedProcess(cmd, 0)
+        if cmd[0] == "md5sum":
+            return subprocess.CompletedProcess(cmd, 0, stdout="deadbeef  file\n")
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(wl.subprocess, "run", _run)
+    monkeypatch.setattr("core.retry.time.sleep", lambda _seconds: None)
+
+    assert wl.download_app("clock", "https://example.com/mygame.tar.gz", "deadbeef") is False
+
+
 def test_download_app_rejects_non_targz_without_retry(monkeypatch):
     calls = {"n": 0}
 

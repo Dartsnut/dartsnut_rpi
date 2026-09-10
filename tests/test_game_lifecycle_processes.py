@@ -34,6 +34,10 @@ class _FakeShm:
         self.unlinked = True
 
 
+def _unexpected_ensure_app_venv(*_args, **_kwargs):
+    raise AssertionError("launch must not run ensure_app_venv")
+
+
 def test_start_game_process_creates_process_and_tracking(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     app_dir = tmp_path / "apps" / "chess"
@@ -56,7 +60,8 @@ def test_start_game_process_creates_process_and_tracking(monkeypatch, tmp_path):
     monkeypatch.setattr(gl.shared_memory, "SharedMemory", _shared_memory)
     monkeypatch.setattr(gl.assets, "create_loading_image", lambda: _LoadingImg())
     monkeypatch.setattr(gl, "get_user_data_store_path", lambda gid: f"/tmp/{gid}.json")
-    monkeypatch.setattr(gl, "ensure_app_venv", lambda gid, force=False: True)
+    monkeypatch.setattr(gl, "app_venv_ready", lambda gid: True)
+    monkeypatch.setattr(gl, "ensure_app_venv", _unexpected_ensure_app_venv)
     monkeypatch.setattr(
         gl.subprocess,
         "Popen",
@@ -96,7 +101,8 @@ def test_start_game_process_syncs_pico8_before_launch(monkeypatch, tmp_path):
     monkeypatch.setattr(gl.shared_memory, "SharedMemory", _shared_memory)
     monkeypatch.setattr(gl.assets, "create_loading_image", lambda: _LoadingImg())
     monkeypatch.setattr(gl, "get_user_data_store_path", lambda gid: f"/tmp/{gid}.json")
-    monkeypatch.setattr(gl, "ensure_app_venv", lambda gid, force=False: True)
+    monkeypatch.setattr(gl, "app_venv_ready", lambda gid: True)
+    monkeypatch.setattr(gl, "ensure_app_venv", _unexpected_ensure_app_venv)
     monkeypatch.setattr(gl, "get_pico8_key", lambda: "secret-key")
     monkeypatch.setattr(
         gl,
@@ -138,7 +144,8 @@ def test_start_game_process_skips_pico8_sync_without_key(monkeypatch, tmp_path):
     monkeypatch.setattr(gl.shared_memory, "SharedMemory", _shared_memory)
     monkeypatch.setattr(gl.assets, "create_loading_image", lambda: _LoadingImg())
     monkeypatch.setattr(gl, "get_user_data_store_path", lambda gid: f"/tmp/{gid}.json")
-    monkeypatch.setattr(gl, "ensure_app_venv", lambda gid, force=False: True)
+    monkeypatch.setattr(gl, "app_venv_ready", lambda gid: True)
+    monkeypatch.setattr(gl, "ensure_app_venv", _unexpected_ensure_app_venv)
     monkeypatch.setattr(gl, "get_pico8_key", lambda: "")
     monkeypatch.setattr(
         gl,
@@ -158,12 +165,13 @@ def test_start_game_process_skips_pico8_sync_without_key(monkeypatch, tmp_path):
     assert events[0] == ("popen", str(tmp_path / "apps" / "pico8"))
 
 
-def test_start_game_process_returns_none_when_venv_setup_fails(monkeypatch, tmp_path):
+def test_start_game_process_returns_none_when_venv_is_not_ready(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     app_dir = tmp_path / "apps" / "chess"
     app_dir.mkdir(parents=True)
     (app_dir / "main.py").write_text("print('ok')\n", encoding="utf-8")
-    monkeypatch.setattr(gl, "ensure_app_venv", lambda gid, force=False: False)
+    monkeypatch.setattr(gl, "app_venv_ready", lambda gid: False)
+    monkeypatch.setattr(gl, "ensure_app_venv", _unexpected_ensure_app_venv)
 
     assert gl.start_game_process("chess") is None
 

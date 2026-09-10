@@ -73,6 +73,21 @@ def test_materialize_game_pyproject_and_stamp(monkeypatch, tmp_path):
     assert app_env.app_venv_ready("chess") is False
 
 
+def test_app_venv_ready_accepts_legacy_stamp_without_modifying_it(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    app_dir = tmp_path / "apps" / "fruithavoc"
+    python = app_dir / ".venv" / "bin" / "python"
+    python.parent.mkdir(parents=True)
+    python.write_text("", encoding="utf-8")
+    (app_dir / "main.py").write_text("pass\n", encoding="utf-8")
+    legacy_stamp = "a" * 64
+    stamp = app_dir / ".venv" / app_env.STAMP_FILENAME
+    stamp.write_text(legacy_stamp, encoding="utf-8")
+
+    assert app_env.app_venv_ready("fruithavoc") is True
+    assert stamp.read_text(encoding="utf-8") == legacy_stamp
+
+
 def test_app_python_command_path(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     from core.helpers import app_python_command
@@ -82,7 +97,7 @@ def test_app_python_command_path(monkeypatch, tmp_path):
     assert cmd[1:] == ["main.py", "--shm", "x"]
 
 
-def test_materialize_refreshes_managed_pyproject_when_template_changes(monkeypatch, tmp_path):
+def test_ensure_app_venv_never_modifies_existing_pyproject(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     app_dir = tmp_path / "apps" / "clock"
     app_dir.mkdir(parents=True)
@@ -109,9 +124,16 @@ def test_materialize_refreshes_managed_pyproject_when_template_changes(monkeypat
     monkeypatch.setattr(app_env, "_uv_sync", _fake_sync)
     assert app_env.ensure_app_venv("clock") is True
     assert sync_calls == ["clock"]
-    refreshed = (app_dir / "pyproject.toml").read_text(encoding="utf-8")
-    assert '"pydartsnut==1.4.0"' in refreshed
-    assert "aiohttp==" in refreshed
+    assert (app_dir / "pyproject.toml").read_text(encoding="utf-8") == (
+        "# Dartsnut managed default app dependencies.\n"
+        'dependencies = ["old==1.0.0"]\n'
+    )
+
+    def _unexpected_template_path(_app_type):
+        raise AssertionError("existing pyproject must not depend on default template")
+
+    monkeypatch.setattr(app_env, "_template_path", _unexpected_template_path)
+    assert app_env.app_venv_ready("clock") is True
 
 
 def test_ensure_app_venv_uv_failure(monkeypatch, tmp_path):
@@ -130,6 +152,7 @@ def test_ensure_app_venv_uv_failure(monkeypatch, tmp_path):
 
     monkeypatch.setattr(app_env, "_uv_sync", _fail_sync)
     assert app_env.ensure_app_venv("broken") is False
+    assert app_env.app_venv_setup_failed("broken") is True
 
 
 def test_ensure_app_venv_removes_partial_venv_before_sync(monkeypatch, tmp_path):

@@ -88,12 +88,13 @@ test -f apps/mygame/.dartsnut_backend.json && echo "backend sidecar OK"
 python -m json.tool apps/mygame/.dartsnut_backend.json >/dev/null && echo "sidecar valid JSON"
 ```
 
-The runtime creates a dedicated virtualenv at `apps/<game_id>/.venv` automatically on first download or launch. Apps without their own `pyproject.toml` receive default game dependencies from the firmware templates.
+The runtime creates a dedicated virtualenv at `apps/<game_id>/.venv` when a game is downloaded or updated. Apps without their own `pyproject.toml` receive default game dependencies from the firmware templates. An existing `pyproject.toml` is never modified.
 
-Optional manual venv setup:
+Optional manual venv setup (writes the readiness stamp):
 
 ```bash
-sudo /home/rpi/dartsnut_rpi/uv sync --directory apps/mygame
+cd /home/rpi/dartsnut_rpi
+sudo /home/rpi/dartsnut_rpi/.venv/bin/python -c 'from core.app_env import ensure_app_venv; raise SystemExit(0 if ensure_app_venv("mygame", force=True) else 1)'
 ```
 
 Optional quick check (same interpreter as machine runtime):
@@ -123,7 +124,7 @@ Machine UI launch behavior:
   - script: `main.py`
   - working directory (`cwd`): `apps/<game_id>/`
 
-Each game has its own virtualenv under `apps/<game_id>/.venv`. If the app ships a `pyproject.toml`, that file defines dependencies; otherwise the firmware installs default game dependencies on first download or launch.
+Each game has its own virtualenv under `apps/<game_id>/.venv`. If the app ships a `pyproject.toml`, that file defines dependencies and remains unchanged; otherwise the firmware creates one from the default game dependencies during download or update.
 
 If the game does not appear:
 
@@ -192,7 +193,7 @@ You should see entries similar to:
 - Do make sure `main.py` exists and starts with the app venv Python (`apps/<game_id>/.venv/bin/python`).
 - Do log useful startup/runtime errors to stdout/stderr.
 - Do restart `dartsnut_python.service` after major game updates.
-- Do run from `apps/<game_id>/` with `sudo .venv/bin/python main.py` for local/direct game runs (venv is created on first launch if missing).
+- Do run from `apps/<game_id>/` with `sudo .venv/bin/python main.py` for local/direct game runs after virtualenv setup completes.
 
 ### Don't
 
