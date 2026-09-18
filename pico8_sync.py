@@ -1,4 +1,8 @@
-"""Sync Lexaloffle PICO-8 favourites into the local Splore cache."""
+"""Sync Lexaloffle PICO-8 favourites into Splore's favourites.txt.
+
+PICO-8 0.2.7+ downloads any cart that appears in a Splore list, so this
+module only consolidates the list. It does not fetch .p8.png carts.
+"""
 
 from __future__ import annotations
 
@@ -16,7 +20,6 @@ import requests
 _log = logging.getLogger(__name__)
 
 LEXALOFFLE_BASE = "https://www.lexaloffle.com"
-CARTS_BASE = "https://carts.lexaloffle.com"
 PICO8_VERSION = "0.2.7"
 HTTP_TIMEOUT = (5, 15)
 
@@ -198,25 +201,6 @@ def _merge_page_and_nfo(page: Pico8Favourite, nfo: Pico8Favourite) -> Pico8Favou
     )
 
 
-def _download_cart(session: requests.Session, lid: str) -> bytes:
-    urls = [
-        f"{CARTS_BASE}/{lid}.p8.png",
-        f"{LEXALOFFLE_BASE}/bbs/cposts/{lid[:2]}/{lid}.p8.png",
-    ]
-    last_error: Exception | None = None
-    for url in urls:
-        try:
-            resp = session.get(url, timeout=HTTP_TIMEOUT)
-            resp.raise_for_status()
-            if resp.content:
-                return resp.content
-        except Exception as e:
-            last_error = e
-    if last_error is not None:
-        raise last_error
-    raise ValueError("empty cart response")
-
-
 def _favourites_txt(favourites: list[Pico8Favourite]) -> bytes:
     lines = [
         "|%-20s |%-20s |%-6d |%-16s |%-20s |%s\n"
@@ -263,13 +247,7 @@ def sync_pico8_favourites(
                 if nfo is None:
                     _log.warning("pico8 sync: missing nfo for lid=%s", parsed_fav.lid)
                     continue
-                favourite = _merge_page_and_nfo(parsed_fav, nfo)
-                content = _download_cart(session, nfo.lid)
-                cart_path = root / "bbs" / "carts" / f"{nfo.lid}.p8.png"
-                mirror_path = root / "bbs" / nfo.lid[:2] / f"{nfo.lid}.p8.png"
-                _atomic_write(cart_path, content)
-                _atomic_write(mirror_path, content)
-                favourites.append(favourite)
+                favourites.append(_merge_page_and_nfo(parsed_fav, nfo))
             except Exception as e:
                 _log.warning("pico8 sync: failed to sync favourite lid=%s: %s", parsed_fav.lid, e)
 

@@ -108,3 +108,38 @@ def test_ingame_home_opens_overlay_and_overlay_b_ends_game(monkeypatch):
     assert ctx.game is None
     assert ctx.transitions[-1] == "MenuState"
     assert ctx.status_calls[-1] == ("g1", "ready")
+
+
+class _Display:
+    def __init__(self):
+        self.frames = []
+
+    def update_frame_buffer(self, frame):
+        self.frames.append(frame)
+
+
+def test_game_select_shows_loading_before_pico8_start(monkeypatch):
+    ctx = _Ctx()
+    ctx.game_list = [{"id": "pico8", "preview": [bytearray(128 * 128 * 3)]}]
+    ctx.display = _Display()
+    monkeypatch.setattr(sgame.assets, "create_loading_image", lambda: "loading-frame")
+    seen = []
+
+    def _start(gid):
+        seen.append((gid, list(ctx.display.frames)))
+        return {"process": ctx.proc, "game_id": gid}
+
+    ctx.start_game_process = _start
+    GameSelectState().handle_input(ctx, {"btn_a": True})
+
+    assert seen == [("pico8", ["loading-frame"])]
+    assert ctx.transitions[-1] == "InGameState"
+    assert ctx.status_calls[-1] == ("pico8", "playing")
+
+
+def test_game_select_does_not_paint_loading_for_other_games():
+    ctx = _Ctx()
+    ctx.display = _Display()
+    GameSelectState().handle_input(ctx, {"btn_a": True})
+
+    assert ctx.display.frames == []

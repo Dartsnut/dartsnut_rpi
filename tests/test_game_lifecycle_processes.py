@@ -104,11 +104,12 @@ def test_start_game_process_syncs_pico8_before_launch(monkeypatch, tmp_path):
     monkeypatch.setattr(gl, "app_venv_ready", lambda gid: True)
     monkeypatch.setattr(gl, "ensure_app_venv", _unexpected_ensure_app_venv)
     monkeypatch.setattr(gl, "get_pico8_key", lambda: "secret-key")
-    monkeypatch.setattr(
-        gl,
-        "sync_pico8_favourites",
-        lambda key: events.append(("sync", key)),
-    )
+    def _sync(key):
+        assert "shm" in created
+        assert created["shm"].buf[0] == 0
+        events.append(("sync", key))
+
+    monkeypatch.setattr(gl, "sync_pico8_favourites", _sync)
     monkeypatch.setattr(
         gl.subprocess,
         "Popen",

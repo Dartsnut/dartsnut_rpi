@@ -57,14 +57,15 @@ class GameSelectState(BaseState):
             if ctx.term_game_process and ctx.game is not None:
                 ctx.term_game_process(ctx.game)
             if ctx.start_game_process and ctx.game_list:
-                game = ctx.start_game_process(
-                    ctx.game_list[ctx.game_index]["id"]
-                )
+                gid = str(ctx.game_list[ctx.game_index]["id"])
+                display = getattr(ctx, "display", None)
+                if gid == "pico8" and display is not None:
+                    display.update_frame_buffer(assets.create_loading_image())
+                game = ctx.start_game_process(gid)
                 if game is not None:
                     if ctx.term_widget_processes and ctx.pages is not None:
                         ctx.term_widget_processes(ctx.pages)
                     ctx.game = game
-                    gid = str(ctx.game_list[ctx.game_index]["id"])
                     _log.info("game select: starting local game_id=%s", gid)
                     try:
                         if ctx.set_game_status:

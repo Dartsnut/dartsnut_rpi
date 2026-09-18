@@ -49,7 +49,7 @@ class _Session:
         return self.responses.pop(0)
 
 
-def test_sync_pico8_favourites_writes_list_and_carts(tmp_path, monkeypatch):
+def test_sync_pico8_favourites_writes_list_without_carts(tmp_path, monkeypatch):
     session = _Session(
         [
             _Response(text="<html>account</html>"),
@@ -64,7 +64,6 @@ def test_sync_pico8_favourites_writes_list_and_carts(tmp_path, monkeypatch):
                     "catsub:1794\n"
                 )
             ),
-            _Response(content=b"\x89PNG\r\n\x1a\ncart-bytes"),
         ],
         cookies={"s_uid": "112036"},
     )
@@ -75,15 +74,13 @@ def test_sync_pico8_favourites_writes_list_and_carts(tmp_path, monkeypatch):
     assert result.ok is True
     assert result.cart_count == 1
     assert {"nfo": "1", "version": pico8_sync.PICO8_VERSION, "lid": "148521"} in session.params
+    assert all("cposts" not in url and "carts.lexaloffle.com" not in url for url in session.urls)
     favs = (tmp_path / "favourites.txt").read_text(encoding="utf-8")
     assert favs == (
         "|ghostwave-0          |ghostwave            |1794   |Conor            "
         "|Ghost Wave           |2024-05-17 06:38:11\n"
     )
-    cart_path = tmp_path / "bbs" / "carts" / "ghostwave-0.p8.png"
-    mirror_path = tmp_path / "bbs" / "gh" / "ghostwave-0.p8.png"
-    assert cart_path.read_bytes() == b"\x89PNG\r\n\x1a\ncart-bytes"
-    assert mirror_path.read_bytes() == b"\x89PNG\r\n\x1a\ncart-bytes"
+    assert not (tmp_path / "bbs").exists()
 
 
 def test_sync_pico8_favourites_empty_page_writes_empty_list(tmp_path, monkeypatch):
@@ -113,7 +110,7 @@ def test_sync_pico8_favourites_requires_login_cookie(tmp_path, monkeypatch):
     assert "s_uid" in result.message
 
 
-def test_sync_pico8_favourites_failed_nfo_writes_no_partial_cart(tmp_path, monkeypatch):
+def test_sync_pico8_favourites_failed_nfo_writes_no_partial_list(tmp_path, monkeypatch):
     session = _Session(
         [
             _Response(text="<html>account</html>"),
@@ -129,70 +126,6 @@ def test_sync_pico8_favourites_failed_nfo_writes_no_partial_cart(tmp_path, monke
     assert result.ok is False
     assert result.cart_count == 0
     assert (tmp_path / "favourites.txt").read_text(encoding="utf-8") == ""
-    assert not (tmp_path / "bbs" / "carts" / "ghostwave-0.p8.png").exists()
-
-
-def test_sync_pico8_favourites_failed_cart_download_writes_no_partial_cart(
-    tmp_path, monkeypatch
-):
-    session = _Session(
-        [
-            _Response(text="<html>account</html>"),
-            _Response(text=GHOSTWAVE_HTML),
-            _Response(
-                text=(
-                    "lid:ghostwave-0\n"
-                    "mid:ghostwave\n"
-                    "title:ghostwave\n"
-                    "author:Conor\n"
-                    "ts:2024-05-17 06:38:11\n"
-                    "catsub:1794\n"
-                )
-            ),
-            _Response(status_code=404),
-            _Response(status_code=500),
-        ],
-        cookies={"s_uid": "112036"},
-    )
-    monkeypatch.setattr(pico8_sync.requests, "Session", lambda: session)
-
-    result = pico8_sync.sync_pico8_favourites("secret-key", appdata_dir=tmp_path)
-
-    assert result.ok is False
-    assert result.cart_count == 0
-    assert (tmp_path / "favourites.txt").read_text(encoding="utf-8") == ""
-    assert not (tmp_path / "bbs" / "carts" / "ghostwave-0.p8.png").exists()
-
-
-def test_sync_pico8_favourites_zero_byte_cart_keeps_existing_file(tmp_path, monkeypatch):
-    existing = tmp_path / "bbs" / "carts" / "ghostwave-0.p8.png"
-    existing.parent.mkdir(parents=True)
-    existing.write_bytes(b"old-cart")
-    session = _Session(
-        [
-            _Response(text="<html>account</html>"),
-            _Response(text=GHOSTWAVE_HTML),
-            _Response(
-                text=(
-                    "lid:ghostwave-0\n"
-                    "mid:ghostwave\n"
-                    "title:ghostwave\n"
-                    "author:Conor\n"
-                    "ts:2024-05-17 06:38:11\n"
-                    "catsub:1794\n"
-                )
-            ),
-            _Response(content=b""),
-            _Response(content=b""),
-        ],
-        cookies={"s_uid": "112036"},
-    )
-    monkeypatch.setattr(pico8_sync.requests, "Session", lambda: session)
-
-    result = pico8_sync.sync_pico8_favourites("secret-key", appdata_dir=tmp_path)
-
-    assert result.ok is False
-    assert existing.read_bytes() == b"old-cart"
 
 
 def test_parse_favourites_from_html_reads_bbs_pid():
@@ -219,7 +152,6 @@ def test_sync_pico8_favourites_looks_up_nfo_by_bbs_pid(tmp_path, monkeypatch):
                     "catsub:1794\n"
                 )
             ),
-            _Response(content=b"\x89PNG\r\n\x1a\ncart-bytes"),
         ],
         cookies={"s_uid": "112036"},
     )
@@ -236,10 +168,7 @@ def test_sync_pico8_favourites_looks_up_nfo_by_bbs_pid(tmp_path, monkeypatch):
         "|soulbound_recursed-3 |soulbound_recursed   |1794   |lorandbehold     "
         "|Soulbound Re-Cursed  |2026-06-02 09:33:59\n"
     )
-    cart_path = tmp_path / "bbs" / "carts" / "soulbound_recursed-3.p8.png"
-    mirror_path = tmp_path / "bbs" / "so" / "soulbound_recursed-3.p8.png"
-    assert cart_path.read_bytes() == b"\x89PNG\r\n\x1a\ncart-bytes"
-    assert mirror_path.read_bytes() == b"\x89PNG\r\n\x1a\ncart-bytes"
+    assert not (tmp_path / "bbs" / "carts" / "soulbound_recursed-3.p8.png").exists()
 
 
 def test_sync_pico8_favourites_treats_nfo_lid_zero_as_missing(tmp_path, monkeypatch):
@@ -258,7 +187,6 @@ def test_sync_pico8_favourites_treats_nfo_lid_zero_as_missing(tmp_path, monkeypa
     assert result.ok is False
     assert result.cart_count == 0
     assert (tmp_path / "favourites.txt").read_text(encoding="utf-8") == ""
-    assert not (tmp_path / "bbs" / "carts" / "0.p8.png").exists()
 
 
 @pytest.mark.integration
@@ -287,19 +215,14 @@ def test_live_lexaloffle_favourites_match_bbs_page(tmp_path):
     assert website, "BBS favourites page parsed empty"
 
     result = pico8_sync.sync_pico8_favourites(key, appdata_dir=tmp_path)
-    synced_lids = {
-        line.split("|")[1].strip()
-        for line in (tmp_path / "favourites.txt").read_text(encoding="utf-8").splitlines()
-        if line.startswith("|")
-    }
     website_titles = {fav.title for fav in website}
-
-    assert result.ok is True, result.message
-    assert result.cart_count == len(website)
-    assert len(synced_lids) == len(website)
     written_titles = {
         line.split("|")[5].strip()
         for line in (tmp_path / "favourites.txt").read_text(encoding="utf-8").splitlines()
         if line.startswith("|")
     }
+
+    assert result.ok is True, result.message
+    assert result.cart_count == len(website)
     assert written_titles == website_titles
+    assert not any((tmp_path / "bbs").rglob("*.p8.png"))

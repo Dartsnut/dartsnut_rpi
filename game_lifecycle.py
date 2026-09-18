@@ -381,13 +381,10 @@ def ensure_game_downloaded(gameid: str, remote_version: str = "") -> bool:
     """Ensure local game exists and is at least remote_version when provided."""
     game_path = os.path.join(os.getcwd(), "apps", gameid)
     expected_version = str(remote_version or "").strip()
-    normalized_gameid = str(gameid or "").strip()
     local_version = ""
     if os.path.isdir(game_path):
         if not expected_version:
             if not app_venv_setup_failed(gameid):
-                if normalized_gameid == "pico8":
-                    _sync_pico8_favourites_if_configured()
                 return True
         local_version = get_local_game_version(gameid)
         if (
@@ -401,8 +398,6 @@ def ensure_game_downloaded(gameid: str, remote_version: str = "") -> bool:
                     local_version or "(empty)",
                     expected_version,
                 )
-            if normalized_gameid == "pico8":
-                _sync_pico8_favourites_if_configured()
             return True
         _log.info(
             "Game %s local version %s < target %s; downloading update",
@@ -463,8 +458,6 @@ def ensure_game_downloaded(gameid: str, remote_version: str = "") -> bool:
         ok = compare_game_versions(local, expected_version) >= 0
     else:
         ok = os.path.isdir(game_path)
-    if ok and normalized_gameid == "pico8":
-        _sync_pico8_favourites_if_configured()
     return ok
 
 
@@ -553,8 +546,6 @@ def start_game_process(gameid: str) -> dict:
     if not app_venv_ready(gameid):
         _log.error("Refusing to start game %s: virtualenv is not ready", gameid)
         return None
-    if str(gameid or "").strip() == "pico8":
-        _sync_pico8_favourites_if_configured()
     shm_name = "game_shm"
     shm_size = 128 * 160 * 3 + 1
     try:
@@ -572,6 +563,8 @@ def start_game_process(gameid: str) -> dict:
         # games start with no subprocess frame available; Pico-8 retains its
         # legacy startup sequence and consumes the preloaded loading frame.
         shm.buf[0] = 0 if gameid == "pico8" else 1
+        if str(gameid or "").strip() == "pico8":
+            _sync_pico8_favourites_if_configured()
         command = app_python_command(gameid, "main.py")
         command.extend(["--shm", shm_name])
         command.extend(["--data-store", get_user_data_store_path(gameid)])
