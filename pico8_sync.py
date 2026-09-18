@@ -222,9 +222,11 @@ def _merge_page_and_nfo(page: Pico8Favourite, nfo: Pico8Favourite) -> Pico8Favou
 
 
 def _favourites_txt(favourites: list[Pico8Favourite]) -> bytes:
+    # Native columns: lid | mid | catsub | author | timestamp | title.
+    # Splore uses the last field as the cart name.
     lines = [
         "|%-20s |%-20s |%-6d |%-16s |%-20s |%s\n"
-        % (fav.lid, fav.mid, fav.catsub, fav.author, fav.title, fav.ts)
+        % (fav.lid, fav.mid, fav.catsub, fav.author, fav.ts, fav.title)
         for fav in favourites
     ]
     return "".join(lines).encode("utf-8")

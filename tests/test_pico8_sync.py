@@ -89,7 +89,7 @@ def test_sync_pico8_favourites_writes_list_from_bbs_thumbs(tmp_path, monkeypatch
     favs = (tmp_path / "favourites.txt").read_text(encoding="utf-8")
     assert favs == (
         "|ghostwave-0          |ghostwave            |4368   |Conor            "
-        "|Ghost Wave           |2024-05-17 06:46:20\n"
+        "|2024-05-17 06:46:20  |Ghost Wave\n"
     )
     assert not (tmp_path / "bbs").exists()
 
@@ -174,7 +174,7 @@ def test_sync_pico8_favourites_skips_nfo_when_thumb_has_lid(tmp_path, monkeypatc
     favs = (tmp_path / "favourites.txt").read_text(encoding="utf-8")
     assert favs == (
         "|soulbound_recursed-3 |soulbound_recursed   |21     |lorandbehold     "
-        "|Soulbound Re-Cursed  |2026-05-28 14:03:59\n"
+        "|2026-05-28 14:03:59  |Soulbound Re-Cursed\n"
     )
 
 
@@ -252,7 +252,7 @@ def test_live_lexaloffle_favourites_match_bbs_page(tmp_path):
     result = pico8_sync.sync_pico8_favourites(key, appdata_dir=tmp_path)
     website_titles = {fav.title for fav in website}
     written_titles = {
-        line.split("|")[5].strip()
+        line.split("|")[-1].strip()
         for line in (tmp_path / "favourites.txt").read_text(encoding="utf-8").splitlines()
         if line.startswith("|")
     }
