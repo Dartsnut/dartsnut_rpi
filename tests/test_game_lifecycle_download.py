@@ -32,22 +32,9 @@ def test_ensure_game_downloaded_returns_true_when_game_already_exists(monkeypatc
     assert called["download"] == 0
 
 
-def test_ensure_game_downloaded_syncs_pico8_favourites_when_already_exists(monkeypatch):
+def test_ensure_game_downloaded_does_not_sync_pico8_favourites(monkeypatch):
     monkeypatch.setattr("game_lifecycle.os.path.isdir", lambda p: p.endswith("/apps/pico8"))
     monkeypatch.setattr("game_lifecycle.get_pico8_key", lambda: "secret-key")
-    calls = []
-    monkeypatch.setattr(
-        "game_lifecycle.sync_pico8_favourites",
-        lambda key: calls.append(key),
-    )
-
-    assert ensure_game_downloaded("pico8") is True
-    assert calls == ["secret-key"]
-
-
-def test_ensure_game_downloaded_skips_pico8_sync_when_key_missing(monkeypatch):
-    monkeypatch.setattr("game_lifecycle.os.path.isdir", lambda p: p.endswith("/apps/pico8"))
-    monkeypatch.setattr("game_lifecycle.get_pico8_key", lambda: "")
     calls = []
     monkeypatch.setattr(
         "game_lifecycle.sync_pico8_favourites",
@@ -90,7 +77,7 @@ def test_ensure_game_downloaded_downloads_when_missing(monkeypatch):
     assert calls["download"] == [("https://example.com/chess.zip", "abc123", "chess")]
 
 
-def test_ensure_game_downloaded_syncs_pico8_after_download(monkeypatch):
+def test_ensure_game_downloaded_does_not_sync_pico8_after_download(monkeypatch):
     calls = {"download": [], "sync": []}
     state = {"exists": False}
 
@@ -127,7 +114,7 @@ def test_ensure_game_downloaded_syncs_pico8_after_download(monkeypatch):
     assert calls["download"] == [
         ("https://example.com/pico8.tar.gz", "abc123", "pico8")
     ]
-    assert calls["sync"] == ["secret-key"]
+    assert calls["sync"] == []
 
 
 def test_ensure_game_downloaded_does_not_sync_non_pico8(monkeypatch):
