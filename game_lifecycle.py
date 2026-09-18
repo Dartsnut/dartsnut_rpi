@@ -7,6 +7,7 @@ import logging
 import os
 import shutil
 import threading
+import time
 from multiprocessing import shared_memory
 import subprocess
 import requests
@@ -86,14 +87,31 @@ _game_download_lock = threading.Lock()
 def _sync_pico8_favourites_if_configured() -> None:
     key = get_pico8_key()
     if not key:
+        _log.info("game: pico8 favourite sync skipped (no key)")
         return
+    started = time.monotonic()
+    _log.info("game: pico8 favourite consolidation starting")
     try:
         result = sync_pico8_favourites(key)
     except Exception as e:
-        _log.warning("game: pico8 favourites sync failed: %s", e)
+        _log.warning(
+            "game: pico8 favourites sync failed after %.2fs: %s",
+            time.monotonic() - started,
+            e,
+        )
         return
     if result is not None and not result.ok:
-        _log.warning("game: pico8 favourites sync failed: %s", result.message or "unknown error")
+        _log.warning(
+            "game: pico8 favourites sync failed after %.2fs: %s",
+            time.monotonic() - started,
+            result.message or "unknown error",
+        )
+        return
+    _log.info(
+        "game: pico8 favourite consolidation finished carts=%s elapsed=%.2fs",
+        getattr(result, "cart_count", None),
+        time.monotonic() - started,
+    )
 
 
 def _decode_game_preview_frames(preview_raw, game_label: str) -> list:
@@ -563,28 +581,54 @@ def start_game_process(gameid: str) -> dict:
         # games start with no subprocess frame available; Pico-8 retains its
         # legacy startup sequence and consumes the preloaded loading frame.
         shm.buf[0] = 0 if gameid == "pico8" else 1
-        if str(gameid or "").strip() == "pico8":
-            _sync_pico8_favourites_if_configured()
         command = app_python_command(gameid, "main.py")
         command.extend(["--shm", shm_name])
         command.extend(["--data-store", get_user_data_store_path(gameid)])
-        process = subprocess.Popen(
-            command,
-            cwd=app_dir(gameid),
-            **subprocess_launch_kwargs(),
-        )
-        _log.info(
-            "game process started game_id=%s pid=%s",
-            gameid,
-            getattr(process, "pid", None),
-        )
-        return {
-            "process": process,
+
+        def _popen():
+            process = subprocess.Popen(
+                command,
+                cwd=app_dir(gameid),
+                **subprocess_launch_kwargs(),
+            )
+            _log.info(
+                "game process started game_id=%s pid=%s",
+                gameid,
+                getattr(process, "pid", None),
+            )
+            return process
+
+        game = {
+            "process": None,
             "shm": shm,
             "game_id": gameid,
             "loading": True,
             "pico8_first_frame_seen": False,
         }
+        if str(gameid or "").strip() == "pico8":
+            def _start_pico8() -> None:
+                try:
+                    _sync_pico8_favourites_if_configured()
+                    if "shm" not in game:
+                        _log.info("game: pico8 start aborted after favourite sync")
+                        return
+                    game["process"] = _popen()
+                except Exception as e:
+                    _log.error("Error starting game %s after favourite sync: %s", gameid, e)
+                    game["start_error"] = str(e)
+
+            starter = threading.Thread(
+                target=_start_pico8,
+                daemon=True,
+                name="pico8-fav-sync",
+            )
+            game["pico8_start_thread"] = starter
+            _log.info("game: pico8 loading while favourite list consolidates")
+            starter.start()
+            return game
+
+        game["process"] = _popen()
+        return game
     except Exception as e:
         _log.error("Error starting game %s: %s", gameid, e)
         return None

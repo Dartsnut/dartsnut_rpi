@@ -110,6 +110,24 @@ def test_ingame_overlay_resume_requires_a_release():
     assert signal.SIGCONT in ctx.proc.signals
 
 
+def test_ingame_paints_loading_while_pico8_process_is_pending(monkeypatch):
+    ctx = _Ctx()
+    state = InGameState()
+    loading_image = Image.new("RGB", (128, 160), "yellow")
+    monkeypatch.setattr(sgame.assets, "create_loading_image", lambda: loading_image)
+    ctx.game = {
+        "process": None,
+        "game_id": "pico8",
+        "shm": _Shm(),
+        "loading": True,
+    }
+
+    state.update(ctx)
+
+    assert ctx.display.frames == [loading_image]
+    assert ctx.reload_conf is False
+
+
 def test_ingame_update_handles_closed_shared_memory_buffer():
     ctx = _Ctx()
     state = InGameState()

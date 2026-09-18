@@ -60,7 +60,11 @@ class GameSelectState(BaseState):
                 gid = str(ctx.game_list[ctx.game_index]["id"])
                 display = getattr(ctx, "display", None)
                 if gid == "pico8" and display is not None:
+                    _log.info("game select: showing loading before pico8 favourite sync")
                     display.update_frame_buffer(assets.create_loading_image())
+                    present = getattr(display, "present", None)
+                    if callable(present):
+                        present()
                 game = ctx.start_game_process(gid)
                 if game is not None:
                     if ctx.term_widget_processes and ctx.pages is not None:
@@ -110,7 +114,19 @@ class InGameState(BaseState):
         if game is None or game == {}:
             ctx.reload_conf = True
             return
-        if game["process"].poll() is not None:
+        process = game.get("process")
+        if process is None:
+            if game.get("start_error"):
+                _log.error(
+                    "in_game: pico8 start failed game_id=%s error=%s",
+                    game.get("game_id"),
+                    game.get("start_error"),
+                )
+                ctx.reload_conf = True
+                return
+            ctx.display.update_frame_buffer(assets.create_loading_image())
+            return
+        if process.poll() is not None:
             game_id = game.get("game_id")
             try:
                 if game_id and ctx.set_game_status:

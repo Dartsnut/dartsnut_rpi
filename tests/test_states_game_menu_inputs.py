@@ -113,9 +113,13 @@ def test_ingame_home_opens_overlay_and_overlay_b_ends_game(monkeypatch):
 class _Display:
     def __init__(self):
         self.frames = []
+        self.presents = 0
 
     def update_frame_buffer(self, frame):
         self.frames.append(frame)
+
+    def present(self):
+        self.presents += 1
 
 
 def test_game_select_shows_loading_before_pico8_start(monkeypatch):
@@ -126,13 +130,13 @@ def test_game_select_shows_loading_before_pico8_start(monkeypatch):
     seen = []
 
     def _start(gid):
-        seen.append((gid, list(ctx.display.frames)))
+        seen.append((gid, list(ctx.display.frames), ctx.display.presents))
         return {"process": ctx.proc, "game_id": gid}
 
     ctx.start_game_process = _start
     GameSelectState().handle_input(ctx, {"btn_a": True})
 
-    assert seen == [("pico8", ["loading-frame"])]
+    assert seen == [("pico8", ["loading-frame"], 1)]
     assert ctx.transitions[-1] == "InGameState"
     assert ctx.status_calls[-1] == ("pico8", "playing")
 

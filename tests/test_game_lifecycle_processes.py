@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import signal
+import threading
 
 from PIL import Image
 
@@ -120,10 +121,65 @@ def test_start_game_process_syncs_pico8_before_launch(monkeypatch, tmp_path):
 
     assert game["game_id"] == "pico8"
     assert created["shm"].buf[0] == 0
+    game["pico8_start_thread"].join(1)
     assert events[:2] == [
         ("sync", "secret-key"),
         ("popen", str(tmp_path / "apps" / "pico8")),
     ]
+    assert game["process"] is not None
+
+
+def test_start_game_process_returns_before_pico8_sync_finishes(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    app_dir = tmp_path / "apps" / "pico8"
+    app_dir.mkdir(parents=True)
+    (app_dir / "main.py").write_text("print('ok')\n", encoding="utf-8")
+    started = threading.Event()
+    release = threading.Event()
+    events = []
+    created = {}
+
+    class _LoadingImg:
+        def tobytes(self):
+            return b"\x00" * (128 * 160 * 3)
+
+    def _shared_memory(name, create=False, size=None):
+        if not create:
+            raise FileNotFoundError
+        shm = _FakeShm(name, size)
+        created["shm"] = shm
+        return shm
+
+    def _sync(key):
+        started.set()
+        assert release.wait(1)
+        events.append(("sync", key))
+
+    monkeypatch.setattr(gl.shared_memory, "SharedMemory", _shared_memory)
+    monkeypatch.setattr(gl.assets, "create_loading_image", lambda: _LoadingImg())
+    monkeypatch.setattr(gl, "get_user_data_store_path", lambda gid: f"/tmp/{gid}.json")
+    monkeypatch.setattr(gl, "app_venv_ready", lambda gid: True)
+    monkeypatch.setattr(gl, "ensure_app_venv", _unexpected_ensure_app_venv)
+    monkeypatch.setattr(gl, "get_pico8_key", lambda: "secret-key")
+    monkeypatch.setattr(gl, "sync_pico8_favourites", _sync)
+    monkeypatch.setattr(
+        gl.subprocess,
+        "Popen",
+        lambda cmd, cwd, **kwargs: events.append(("popen", cwd)) or _Proc(),
+    )
+
+    game = gl.start_game_process("pico8")
+
+    assert started.wait(1)
+    assert game["process"] is None
+    assert events == []
+    release.set()
+    game["pico8_start_thread"].join(1)
+    assert events == [
+        ("sync", "secret-key"),
+        ("popen", str(tmp_path / "apps" / "pico8")),
+    ]
+    assert game["process"] is not None
 
 
 def test_start_game_process_skips_pico8_sync_without_key(monkeypatch, tmp_path):
@@ -162,6 +218,7 @@ def test_start_game_process_skips_pico8_sync_without_key(monkeypatch, tmp_path):
     game = gl.start_game_process("pico8")
 
     assert game["game_id"] == "pico8"
+    game["pico8_start_thread"].join(1)
     assert ("sync", "") not in events
     assert events[0] == ("popen", str(tmp_path / "apps" / "pico8"))
 
@@ -298,12 +355,6 @@ def test_local_game_index_maps_valid_game_ids_to_folders(monkeypatch, tmp_path):
             encoding="utf-8",
         )
         write_app_metadata(gid, {"id": gid, "type": "game", "version": "2.0.0"})
-    widget_dir = tmp_path / "apps" / "widget"
-    widget_dir.mkdir()
-    (widget_dir / "conf.json").write_text(
-        json.dumps({"id": "widget", "type": "widget"}),
-        encoding="utf-8",
-    )
 
     index = gl.local_game_index()
 

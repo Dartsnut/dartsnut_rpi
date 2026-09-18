@@ -11,6 +11,7 @@ import logging
 import os
 import re
 import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -220,6 +221,8 @@ def sync_pico8_favourites(
         return Pico8SyncResult(False, message="missing PICO-8 key")
 
     root = Path(appdata_dir) if appdata_dir is not None else _default_appdata_dir()
+    started = time.monotonic()
+    _log.info("pico8 sync: consolidating favourites into %s", root)
     session = requests.Session()
     try:
         login = session.get(
@@ -230,7 +233,13 @@ def sync_pico8_favourites(
         login.raise_for_status()
         uid = str(session.cookies.get("s_uid") or "").strip()
         if not uid:
+            _log.warning("pico8 sync: login missing s_uid after %.2fs", time.monotonic() - started)
             return Pico8SyncResult(False, message="missing s_uid login cookie")
+        _log.info(
+            "pico8 sync: logged in uid=%s elapsed=%.2fs",
+            uid,
+            time.monotonic() - started,
+        )
 
         favs_resp = session.get(
             f"{LEXALOFFLE_BASE}/bbs/",
@@ -239,20 +248,61 @@ def sync_pico8_favourites(
         )
         favs_resp.raise_for_status()
         parsed = parse_favourites_from_html(favs_resp.text)
+        _log.info(
+            "pico8 sync: parsed %d favourites from BBS elapsed=%.2fs",
+            len(parsed),
+            time.monotonic() - started,
+        )
 
         favourites: list[Pico8Favourite] = []
-        for parsed_fav in parsed:
+        total = len(parsed)
+        for index, parsed_fav in enumerate(parsed, start=1):
+            lookup = parsed_fav.pid or parsed_fav.lid
+            nfo_started = time.monotonic()
             try:
-                nfo = _fetch_nfo(session, parsed_fav.pid or parsed_fav.lid)
+                nfo = _fetch_nfo(session, lookup)
                 if nfo is None:
-                    _log.warning("pico8 sync: missing nfo for lid=%s", parsed_fav.lid)
+                    _log.warning(
+                        "pico8 sync: missing nfo %d/%d lookup=%s title=%s elapsed=%.2fs",
+                        index,
+                        total,
+                        lookup,
+                        parsed_fav.title,
+                        time.monotonic() - nfo_started,
+                    )
                     continue
                 favourites.append(_merge_page_and_nfo(parsed_fav, nfo))
+                _log.info(
+                    "pico8 sync: nfo %d/%d lookup=%s lid=%s title=%s elapsed=%.2fs",
+                    index,
+                    total,
+                    lookup,
+                    nfo.lid,
+                    parsed_fav.title,
+                    time.monotonic() - nfo_started,
+                )
             except Exception as e:
-                _log.warning("pico8 sync: failed to sync favourite lid=%s: %s", parsed_fav.lid, e)
+                _log.warning(
+                    "pico8 sync: failed nfo %d/%d lookup=%s title=%s elapsed=%.2fs: %s",
+                    index,
+                    total,
+                    lookup,
+                    parsed_fav.title,
+                    time.monotonic() - nfo_started,
+                    e,
+                )
 
         _atomic_write(root / "favourites.txt", _favourites_txt(favourites))
-        return Pico8SyncResult(len(favourites) == len(parsed), cart_count=len(favourites))
+        result = Pico8SyncResult(len(favourites) == len(parsed), cart_count=len(favourites))
+        _log.info(
+            "pico8 sync: wrote %d/%d favourites ok=%s elapsed=%.2fs path=%s",
+            result.cart_count,
+            total,
+            result.ok,
+            time.monotonic() - started,
+            root / "favourites.txt",
+        )
+        return result
     except Exception as e:
-        _log.warning("pico8 sync: failed: %s", e)
+        _log.warning("pico8 sync: failed after %.2fs: %s", time.monotonic() - started, e)
         return Pico8SyncResult(False, message=str(e))
