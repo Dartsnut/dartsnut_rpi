@@ -96,6 +96,21 @@ def _mid_from_nfo(lid: str, mid: str) -> str:
     return mid
 
 
+def _lid_from_thumb(thumb: str) -> str:
+    name = Path(str(thumb or "").replace("\\", "/")).name
+    stem = name.rsplit(".", 1)[0].strip()
+    if stem.startswith("pico8_"):
+        return _valid_cart_lid(stem[6:])
+    if stem.startswith("pico") and stem[4:].isdigit():
+        return stem[4:]
+    return ""
+
+
+def _is_cart_lid(value: str) -> bool:
+    lid = _valid_cart_lid(value)
+    return bool(lid) and " " not in lid
+
+
 def _pdat_array_text(html: str) -> str:
     marker = "pdat="
     start = html.find(marker)
@@ -145,12 +160,16 @@ def parse_favourites_from_html(html: str) -> list[Pico8Favourite]:
             continue
         if _to_int(row[15]) != 7:
             continue
-        mid = str(row[22] or "").strip()
-        if not mid:
-            continue
+        display_mid = str(row[22] or "").strip()
         version = str(row[17] or "").strip()
-        lid = f"{mid}-{version}" if version else mid
-        title = str(row[2] or mid).strip()
+        thumb_lid = _lid_from_thumb(row[3] if len(row) > 3 else "")
+        lid = thumb_lid or (
+            f"{display_mid}-{version}" if display_mid and version else display_mid
+        )
+        if not lid:
+            continue
+        mid = _mid_from_nfo(lid, "" if thumb_lid else display_mid)
+        title = str(row[2] or display_mid or lid).strip()
         author = str(row[8] or "").strip()
         ts = str(row[6] or row[9] or "").strip()
         catsub = _to_int(row[20])
@@ -256,14 +275,37 @@ def sync_pico8_favourites(
 
         favourites: list[Pico8Favourite] = []
         total = len(parsed)
+        nfo_needed = 0
         for index, parsed_fav in enumerate(parsed, start=1):
+            if _is_cart_lid(parsed_fav.lid):
+                favourite = parsed_fav
+                if not favourite.mid:
+                    favourite = Pico8Favourite(
+                        lid=parsed_fav.lid,
+                        mid=_mid_from_nfo(parsed_fav.lid, parsed_fav.mid),
+                        title=parsed_fav.title,
+                        author=parsed_fav.author,
+                        ts=parsed_fav.ts,
+                        catsub=parsed_fav.catsub,
+                        pid=parsed_fav.pid,
+                    )
+                favourites.append(favourite)
+                continue
+            nfo_needed += 1
             lookup = parsed_fav.pid or parsed_fav.lid
             nfo_started = time.monotonic()
+            _log.info(
+                "pico8 sync: metadata lookup %d/%d pid=%s title=%s",
+                index,
+                total,
+                lookup,
+                parsed_fav.title,
+            )
             try:
                 nfo = _fetch_nfo(session, lookup)
                 if nfo is None:
                     _log.warning(
-                        "pico8 sync: missing nfo %d/%d lookup=%s title=%s elapsed=%.2fs",
+                        "pico8 sync: missing metadata %d/%d lookup=%s title=%s elapsed=%.2fs",
                         index,
                         total,
                         lookup,
@@ -272,18 +314,9 @@ def sync_pico8_favourites(
                     )
                     continue
                 favourites.append(_merge_page_and_nfo(parsed_fav, nfo))
-                _log.info(
-                    "pico8 sync: nfo %d/%d lookup=%s lid=%s title=%s elapsed=%.2fs",
-                    index,
-                    total,
-                    lookup,
-                    nfo.lid,
-                    parsed_fav.title,
-                    time.monotonic() - nfo_started,
-                )
             except Exception as e:
                 _log.warning(
-                    "pico8 sync: failed nfo %d/%d lookup=%s title=%s elapsed=%.2fs: %s",
+                    "pico8 sync: failed metadata %d/%d lookup=%s title=%s elapsed=%.2fs: %s",
                     index,
                     total,
                     lookup,
@@ -291,6 +324,13 @@ def sync_pico8_favourites(
                     time.monotonic() - nfo_started,
                     e,
                 )
+        if nfo_needed:
+            _log.info(
+                "pico8 sync: used BBS thumbs for %d/%d carts; metadata lookups=%d",
+                total - nfo_needed,
+                total,
+                nfo_needed,
+            )
 
         _atomic_write(root / "favourites.txt", _favourites_txt(favourites))
         result = Pico8SyncResult(len(favourites) == len(parsed), cart_count=len(favourites))

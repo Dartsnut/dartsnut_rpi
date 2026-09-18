@@ -550,6 +550,45 @@ def download_game_async(
     return True
 
 
+
+def _popen_game(command: list[str], cwd: str, gameid: str):
+    process = subprocess.Popen(
+        command,
+        cwd=cwd,
+        **subprocess_launch_kwargs(),
+    )
+    _log.info(
+        "game process started game_id=%s pid=%s",
+        gameid,
+        getattr(process, "pid", None),
+    )
+    return process
+
+
+def launch_pending_pico8_process(game: dict | None) -> None:
+    """Start Pico-8 on the UI thread after favourite consolidation finishes."""
+    if not isinstance(game, dict):
+        return
+    if game.get("process") is not None or game.get("start_error"):
+        return
+    if not game.get("pico8_sync_done"):
+        return
+    if "shm" not in game:
+        _log.info("game: pico8 launch skipped; session already ended")
+        return
+    command = game.get("pico8_command")
+    cwd = game.get("pico8_cwd")
+    gameid = str(game.get("game_id") or "pico8")
+    if not command or not cwd:
+        game["start_error"] = "missing pico8 launch command"
+        return
+    try:
+        game["process"] = _popen_game(command, cwd, gameid)
+    except Exception as e:
+        _log.error("Error starting game %s: %s", gameid, e)
+        game["start_error"] = str(e)
+
+
 def start_game_process(gameid: str) -> dict:
     """Start game process and return its process/shared-memory runtime state."""
     game_path = os.path.join(os.getcwd(), "apps", gameid)
@@ -577,26 +616,13 @@ def start_game_process(gameid: str) -> dict:
         loading_image = assets.create_loading_image()
         img_bytes = loading_image.tobytes()
         shm.buf[1 : 1 + len(img_bytes)] = img_bytes
-        # The first byte is the producer/consumer frame handshake. Standard
-        # games start with no subprocess frame available; Pico-8 retains its
-        # legacy startup sequence and consumes the preloaded loading frame.
-        shm.buf[0] = 0 if gameid == "pico8" else 1
+        # Handshake starts with no producer frame. Firmware shows its own
+        # loading image until the subprocess writes the first frame.
+        shm.buf[0] = 1
         command = app_python_command(gameid, "main.py")
         command.extend(["--shm", shm_name])
         command.extend(["--data-store", get_user_data_store_path(gameid)])
-
-        def _popen():
-            process = subprocess.Popen(
-                command,
-                cwd=app_dir(gameid),
-                **subprocess_launch_kwargs(),
-            )
-            _log.info(
-                "game process started game_id=%s pid=%s",
-                gameid,
-                getattr(process, "pid", None),
-            )
-            return process
+        cwd = app_dir(gameid)
 
         game = {
             "process": None,
@@ -604,21 +630,25 @@ def start_game_process(gameid: str) -> dict:
             "game_id": gameid,
             "loading": True,
             "pico8_first_frame_seen": False,
+            "pico8_command": command,
+            "pico8_cwd": cwd,
+            "pico8_sync_done": False,
         }
         if str(gameid or "").strip() == "pico8":
-            def _start_pico8() -> None:
+            def _sync_pico8() -> None:
                 try:
                     _sync_pico8_favourites_if_configured()
                     if "shm" not in game:
                         _log.info("game: pico8 start aborted after favourite sync")
                         return
-                    game["process"] = _popen()
+                    game["pico8_sync_done"] = True
+                    _log.info("game: pico8 favourite list ready; waiting for UI thread to launch")
                 except Exception as e:
-                    _log.error("Error starting game %s after favourite sync: %s", gameid, e)
+                    _log.error("Error consolidating pico8 favourites: %s", e)
                     game["start_error"] = str(e)
 
             starter = threading.Thread(
-                target=_start_pico8,
+                target=_sync_pico8,
                 daemon=True,
                 name="pico8-fav-sync",
             )
@@ -627,7 +657,7 @@ def start_game_process(gameid: str) -> dict:
             starter.start()
             return game
 
-        game["process"] = _popen()
+        game["process"] = _popen_game(command, cwd, gameid)
         return game
     except Exception as e:
         _log.error("Error starting game %s: %s", gameid, e)

@@ -10,6 +10,7 @@ from runtime.bluetooth_qr import create_bluetooth_qr_for_device
 from runtime.pixeldarts_hardware import is_pixelboard_device
 from states.base import BaseState
 import assets
+from game_lifecycle import launch_pending_pico8_process
 
 _log = logging.getLogger(__name__)
 
@@ -124,8 +125,11 @@ class InGameState(BaseState):
                 )
                 ctx.reload_conf = True
                 return
-            ctx.display.update_frame_buffer(assets.create_loading_image())
-            return
+            launch_pending_pico8_process(game)
+            process = game.get("process")
+            if process is None:
+                ctx.display.update_frame_buffer(assets.create_loading_image())
+                return
         if process.poll() is not None:
             game_id = game.get("game_id")
             try:

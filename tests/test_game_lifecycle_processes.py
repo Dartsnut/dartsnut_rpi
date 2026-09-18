@@ -107,7 +107,7 @@ def test_start_game_process_syncs_pico8_before_launch(monkeypatch, tmp_path):
     monkeypatch.setattr(gl, "get_pico8_key", lambda: "secret-key")
     def _sync(key):
         assert "shm" in created
-        assert created["shm"].buf[0] == 0
+        assert created["shm"].buf[0] == 1
         events.append(("sync", key))
 
     monkeypatch.setattr(gl, "sync_pico8_favourites", _sync)
@@ -120,12 +120,13 @@ def test_start_game_process_syncs_pico8_before_launch(monkeypatch, tmp_path):
     game = gl.start_game_process("pico8")
 
     assert game["game_id"] == "pico8"
-    assert created["shm"].buf[0] == 0
+    assert created["shm"].buf[0] == 1
+    assert game["process"] is None
     game["pico8_start_thread"].join(1)
-    assert events[:2] == [
-        ("sync", "secret-key"),
-        ("popen", str(tmp_path / "apps" / "pico8")),
-    ]
+    assert events == [("sync", "secret-key")]
+    assert game["pico8_sync_done"] is True
+    gl.launch_pending_pico8_process(game)
+    assert events[-1] == ("popen", str(tmp_path / "apps" / "pico8"))
     assert game["process"] is not None
 
 
@@ -175,10 +176,10 @@ def test_start_game_process_returns_before_pico8_sync_finishes(monkeypatch, tmp_
     assert events == []
     release.set()
     game["pico8_start_thread"].join(1)
-    assert events == [
-        ("sync", "secret-key"),
-        ("popen", str(tmp_path / "apps" / "pico8")),
-    ]
+    assert events == [("sync", "secret-key")]
+    assert game["process"] is None
+    gl.launch_pending_pico8_process(game)
+    assert events[-1] == ("popen", str(tmp_path / "apps" / "pico8"))
     assert game["process"] is not None
 
 
@@ -220,6 +221,8 @@ def test_start_game_process_skips_pico8_sync_without_key(monkeypatch, tmp_path):
     assert game["game_id"] == "pico8"
     game["pico8_start_thread"].join(1)
     assert ("sync", "") not in events
+    assert events == []
+    gl.launch_pending_pico8_process(game)
     assert events[0] == ("popen", str(tmp_path / "apps" / "pico8"))
 
 
