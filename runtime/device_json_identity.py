@@ -129,6 +129,16 @@ def remote_identity_patch(
             patch["sn"] = serial
     return patch
 
+def reconcile_local_identity_patch(
+    reference_info: Mapping[str, Any] | None,
+    path: Optional[str] = None,
+) -> tuple[Dict[str, Any], Dict[str, str]]:
+    """Repair local identity and return the matching partial remote patch."""
+    repaired = reconcile_device_json_identity(path, device_info=reference_info)
+    ble_mac = resolve_ble_mac(repaired)
+    patch = remote_identity_patch(reference_info, ble_mac=ble_mac)
+    return repaired, patch
+
 
 def load_boot_device_identity() -> Dict[str, Any]:
     """Return the optional hardware model from read-only /boot/device.json."""

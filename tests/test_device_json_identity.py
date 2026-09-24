@@ -99,6 +99,31 @@ def test_reconcile_repairs_local_identity_from_ble_and_serial(tmp_path, monkeypa
     )
     assert serial_path.read_bytes() == serial_before
 
+def test_reconcile_local_identity_patch_repairs_both_sides(tmp_path, monkeypatch):
+    device_path = tmp_path / "device.json"
+    serial_path = tmp_path / "serial.txt"
+    device_path.write_text(
+        json.dumps({"id": "00:00:00:00:00:01", "serial": "OLD"}),
+        encoding="utf-8",
+    )
+    serial_path.write_text("BOOT-SN\n", encoding="utf-8")
+    monkeypatch.setattr(device_json_identity, "BOOT_SERIAL_FILE", str(serial_path))
+    monkeypatch.setattr(
+        device_json_identity,
+        "get_bluetooth_adapter_address",
+        lambda: "aa:bb:cc:dd:ee:ff",
+    )
+
+    repaired, patch = device_json_identity.reconcile_local_identity_patch(
+        {"id": "00:00:00:00:00:01", "sn": "REMOTE-SN"},
+        str(device_path),
+    )
+
+    assert repaired["id"] == "AA:BB:CC:DD:EE:FF"
+    assert repaired["serial"] == "BOOT-SN"
+    assert patch == {"id": "AA:BB:CC:DD:EE:FF", "sn": "BOOT-SN"}
+    assert serial_path.read_text(encoding="utf-8") == "BOOT-SN\n"
+
 
 def test_missing_serial_file_skips_remote_serial_reconciliation(tmp_path, monkeypatch):
     serial_path = tmp_path / "serial.txt"
