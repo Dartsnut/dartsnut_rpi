@@ -35,13 +35,11 @@ def test_ensure_device_info_id_backfills_from_ble_mac_and_persists(tmp_path, mon
     out = bootstrap._ensure_device_info_id(device_info)
 
     assert out["id"] == "AA:BB:CC:DD:EE:FF"
-    assert out["serial"] == device_json_identity.FACTORY_PLACEHOLDER_SERIAL
     persisted = json.loads(device_path.read_text(encoding="utf-8"))
     assert persisted["id"] == "AA:BB:CC:DD:EE:FF"
-    assert persisted["serial"] == device_json_identity.FACTORY_PLACEHOLDER_SERIAL
 
 
-def test_ensure_device_info_id_assigns_factory_serial_when_model_only(
+def test_ensure_device_info_id_does_not_invent_serial_without_source(
     tmp_path, monkeypatch
 ):
     monkeypatch.chdir(tmp_path)
@@ -61,10 +59,8 @@ def test_ensure_device_info_id_assigns_factory_serial_when_model_only(
     out = bootstrap._ensure_device_info_id(device_info)
 
     assert out["id"] == "AA:BB:CC:DD:EE:FF"
-    assert out["serial"] == device_json_identity.FACTORY_PLACEHOLDER_SERIAL
     assert out["model"] == "PixelBoard"
     persisted = json.loads(device_path.read_text(encoding="utf-8"))
-    assert persisted["serial"] == device_json_identity.FACTORY_PLACEHOLDER_SERIAL
     assert persisted["model"] == "PixelBoard"
     assert persisted["brightness"] == "9"
 
@@ -113,11 +109,9 @@ def test_ensure_device_info_id_reads_missing_identity_from_boot(
     out = bootstrap._ensure_device_info_id(device_info)
 
     assert out["id"] == "AA:BB:CC:DD:EE:FF"
-    assert out["serial"] == "BOOT-SN"
     assert out["model"] == "PixelBoard"
     persisted = json.loads(device_path.read_text(encoding="utf-8"))
     assert persisted["id"] == "AA:BB:CC:DD:EE:FF"
-    assert persisted["serial"] == "BOOT-SN"
     assert persisted["model"] == "PixelBoard"
 
 
@@ -140,12 +134,60 @@ def test_ensure_device_info_id_backfills_identity_when_id_already_exists(
     out = bootstrap._ensure_device_info_id({"id": "AA:BB:CC:DD:EE:FF"})
 
     assert out["id"] == "AA:BB:CC:DD:EE:FF"
-    assert out["serial"] == "BOOT-SN2"
     assert out["model"] == "PixelDart"
     persisted = json.loads(device_path.read_text(encoding="utf-8"))
     assert persisted["id"] == "AA:BB:CC:DD:EE:FF"
-    assert persisted["serial"] == "BOOT-SN2"
     assert persisted["model"] == "PixelDart"
+def test_ensure_device_info_id_repairs_id_and_serial_from_local_authorities(
+    tmp_path, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    device_path = tmp_path / "device.json"
+    serial_path = tmp_path / "serial.txt"
+    device_path.write_text(
+        json.dumps({"id": "00:00:00:00:00:01", "serial": "OLD"}),
+        encoding="utf-8",
+    )
+    serial_path.write_text("BOOT-SN\n", encoding="utf-8")
+    monkeypatch.setattr(device_json_identity, "BOOT_SERIAL_FILE", str(serial_path))
+    monkeypatch.setattr(
+        device_json_identity,
+        "get_bluetooth_adapter_address",
+        lambda: "aa:bb:cc:dd:ee:ff",
+    )
+
+    out = bootstrap._ensure_device_info_id({"id": "00:00:00:00:00:01"})
+    persisted = json.loads(device_path.read_text(encoding="utf-8"))
+
+    assert out["id"] == "AA:BB:CC:DD:EE:FF"
+    assert out["serial"] == "BOOT-SN"
+    assert persisted["id"] == "AA:BB:CC:DD:EE:FF"
+    assert persisted["serial"] == "BOOT-SN"
+
+
+def test_ensure_device_info_id_preserves_serial_when_serial_file_missing(
+    tmp_path, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    device_path = tmp_path / "device.json"
+    serial_path = tmp_path / "serial.txt"
+    device_path.write_text(
+        json.dumps({"id": "00:00:00:00:00:01", "serial": "LOCAL-SN"}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(device_json_identity, "BOOT_SERIAL_FILE", str(serial_path))
+    monkeypatch.setattr(
+        device_json_identity,
+        "get_bluetooth_adapter_address",
+        lambda: "aa:bb:cc:dd:ee:ff",
+    )
+
+    out = bootstrap._ensure_device_info_id({"id": "00:00:00:00:00:01"})
+    persisted = json.loads(device_path.read_text(encoding="utf-8"))
+
+    assert out["id"] == "AA:BB:CC:DD:EE:FF"
+    assert out["serial"] == "LOCAL-SN"
+    assert persisted["serial"] == "LOCAL-SN"
 
 
 def test_start_background_subsystems_does_not_start_udp_broadcast_thread(monkeypatch):

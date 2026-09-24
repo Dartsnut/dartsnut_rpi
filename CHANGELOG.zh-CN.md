@@ -5,6 +5,12 @@
 格式参考 [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)，
 版本号遵循 [语义化版本](https://semver.org/spec/v2.0.0.html) 规范。
 
+## [未发布]
+
+### 修复
+- 修复：按 BLE MAC 与 `/boot/serial.txt` 同步本地和远程设备身份，且不写入启动序列号文件
+
+
 ## [1.0.25] - 2026-01-27
 
 ### 更改

@@ -21,7 +21,7 @@ def test_normalize_config_payload_converts_null_lists_to_empty_lists():
 
 def test_build_initial_state_includes_remote_parity_fields(monkeypatch):
     monkeypatch.setattr(rsb._ssb.os.path, "isfile", lambda _p: False)
-
+    monkeypatch.setattr(rsb._ssb.device_json_identity, "load_boot_serial", lambda: "SN123")
     state = rsb._build_initial_state(
         {
             "id": "AA:BB:CC:DD:EE:FF",
@@ -52,6 +52,7 @@ def test_request_device_reset_state_sends_expected_payload(monkeypatch, tmp_path
     captured = []
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(rsb._ssb, "resolve_pixeldarts_hardware_version", lambda: "")
+    monkeypatch.setattr(rsb._ssb.device_json_identity, "load_boot_serial", lambda: "SN-RESET")
     with open(tmp_path / "device.json", "w", encoding="utf-8") as f:
         json.dump(
             {

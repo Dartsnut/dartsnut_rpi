@@ -18,6 +18,7 @@ from domain.game_remote_sync import handle_incoming_game_status
 from core.app_env import app_venv_setup_failed
 from core.app_metadata import resolve_app_metadata
 from runtime.brightness import normalize_inbound_brightness
+from runtime import device_json_identity
 
 _log = logging.getLogger(__name__)
 
@@ -732,6 +733,19 @@ class RemoteDeviceConfigApplier:
         if not isinstance(config, dict):
             return
 
+        try:
+            local_info = device_json_identity.reconcile_device_json_identity()
+            ble_mac = device_json_identity.resolve_ble_mac(local_info)
+            remote_info = config.get("device_info")
+            if not isinstance(remote_info, dict):
+                remote_info = {}
+            identity_patch = device_json_identity.remote_identity_patch(
+                remote_info, ble_mac=ble_mac
+            )
+            if identity_patch:
+                self._deps.publish_partial_state({"device_info": identity_patch})
+        except Exception as e:
+            _log.warning("remote config: identity reconciliation failed: %s", e)
         _log.debug(
             "remote config: apply snapshot source=%s pages=%s games=%s firmware_update=%s",
             str(config.get("last_update_source", "") or "").strip() or "?",

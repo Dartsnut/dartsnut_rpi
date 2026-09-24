@@ -2144,3 +2144,94 @@ def test_gate_settlement_still_ignores_playing_commands(tmp_path, monkeypatch):
     assert rt.awaiting_games_ready_confirmation is False
     assert {"games": [{"id": "g1", "status": "ready", "version": "1.0"}]} in published
     assert game_ctx.start_game is False
+def test_remote_identity_mismatch_repairs_local_and_publishes_patch(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    device_path = tmp_path / "device.json"
+    serial_path = tmp_path / "serial.txt"
+    device_path.write_text(
+        json.dumps({"id": "00:00:00:00:00:01", "serial": "OLD"}),
+        encoding="utf-8",
+    )
+    serial_path.write_text("BOOT-SN\n", encoding="utf-8")
+    monkeypatch.setattr(rdc.device_json_identity, "BOOT_SERIAL_FILE", str(serial_path))
+    monkeypatch.setattr(
+        rdc.device_json_identity,
+        "get_bluetooth_adapter_address",
+        lambda: "aa:bb:cc:dd:ee:ff",
+    )
+    applier, _service = _settings_applier({})
+    published = []
+    applier._deps.publish_partial_state = published.append
+
+    applier.apply(
+        {"device_info": {"id": "00:00:00:00:00:01", "sn": "REMOTE-SN"}}
+    )
+
+    local = json.loads(device_path.read_text(encoding="utf-8"))
+    assert local["id"] == "AA:BB:CC:DD:EE:FF"
+    assert local["serial"] == "BOOT-SN"
+    assert published == [
+        {
+            "device_info": {
+                "id": "AA:BB:CC:DD:EE:FF",
+                "sn": "BOOT-SN",
+            }
+        }
+    ]
+
+
+def test_remote_identity_serial_is_untouched_without_serial_file(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    device_path = tmp_path / "device.json"
+    serial_path = tmp_path / "serial.txt"
+    device_path.write_text(
+        json.dumps({"id": "00:00:00:00:00:01", "serial": "LOCAL-SN"}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(rdc.device_json_identity, "BOOT_SERIAL_FILE", str(serial_path))
+    monkeypatch.setattr(
+        rdc.device_json_identity,
+        "get_bluetooth_adapter_address",
+        lambda: "aa:bb:cc:dd:ee:ff",
+    )
+    applier, _service = _settings_applier({})
+    published = []
+    applier._deps.publish_partial_state = published.append
+
+    applier.apply(
+        {"device_info": {"id": "00:00:00:00:00:01", "sn": "REMOTE-SN"}}
+    )
+
+    local = json.loads(device_path.read_text(encoding="utf-8"))
+    assert local["id"] == "AA:BB:CC:DD:EE:FF"
+    assert local["serial"] == "LOCAL-SN"
+    assert published == [
+        {"device_info": {"id": "AA:BB:CC:DD:EE:FF"}}
+    ]
+def test_remote_snapshot_without_device_info_seeds_canonical_identity(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    serial_path = tmp_path / "serial.txt"
+    serial_path.write_text("BOOT-SN\n", encoding="utf-8")
+    monkeypatch.setattr(rdc.device_json_identity, "BOOT_SERIAL_FILE", str(serial_path))
+    monkeypatch.setattr(
+        rdc.device_json_identity,
+        "get_bluetooth_adapter_address",
+        lambda: "aa:bb:cc:dd:ee:ff",
+    )
+    applier, _service = _settings_applier({})
+    published = []
+    applier._deps.publish_partial_state = published.append
+
+    applier.apply({"volume": 40})
+
+    local = json.loads((tmp_path / "device.json").read_text(encoding="utf-8"))
+    assert local["id"] == "AA:BB:CC:DD:EE:FF"
+    assert local["serial"] == "BOOT-SN"
+    assert published == [
+        {
+            "device_info": {
+                "id": "AA:BB:CC:DD:EE:FF",
+                "sn": "BOOT-SN",
+            }
+        }
+    ]
