@@ -65,7 +65,37 @@ def test_ensure_device_info_id_does_not_invent_serial_without_source(
     assert persisted["brightness"] == "9"
 
 
-def test_ensure_device_info_id_persists_when_incoming_identity_complete(
+def test_ensure_device_info_id_does_not_copy_serial_without_source(
+    tmp_path, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    device_path = tmp_path / "device.json"
+    device_path.write_text(
+        json.dumps(
+            {
+                "id": "AA:BB:CC:DD:EE:FF",
+                "serial": "LOCAL-SN",
+                "model": "PixelDart",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(device_json_identity, "load_boot_serial", lambda: None)
+    monkeypatch.setattr(device_json_identity, "load_boot_device_identity", lambda: {})
+
+    bootstrap._ensure_device_info_id(
+        {
+            "id": "AA:BB:CC:DD:EE:FF",
+            "serial": "INCOMING-SN",
+            "model": "PixelDart",
+        }
+    )
+
+    persisted = json.loads(device_path.read_text(encoding="utf-8"))
+    assert persisted["serial"] == "LOCAL-SN"
+
+def test_ensure_device_info_id_does_not_persist_serial_without_source(
     tmp_path, monkeypatch
 ):
     monkeypatch.chdir(tmp_path)
@@ -88,7 +118,7 @@ def test_ensure_device_info_id_persists_when_incoming_identity_complete(
     assert out["id"] == "AA:BB:CC:DD:EE:FF"
     persisted = json.loads(device_path.read_text(encoding="utf-8"))
     assert persisted["id"] == "AA:BB:CC:DD:EE:FF"
-    assert persisted["serial"] == "SN-001"
+    assert "serial" not in persisted
     assert persisted["model"] == "PixelDart"
 
 
@@ -165,7 +195,7 @@ def test_ensure_device_info_id_repairs_id_and_serial_from_local_authorities(
     assert persisted["serial"] == "BOOT-SN"
 
 
-def test_ensure_device_info_id_preserves_serial_when_serial_file_missing(
+def test_ensure_device_info_id_does_not_copy_persisted_serial_without_source(
     tmp_path, monkeypatch
 ):
     monkeypatch.chdir(tmp_path)
@@ -186,7 +216,7 @@ def test_ensure_device_info_id_preserves_serial_when_serial_file_missing(
     persisted = json.loads(device_path.read_text(encoding="utf-8"))
 
     assert out["id"] == "AA:BB:CC:DD:EE:FF"
-    assert out["serial"] == "LOCAL-SN"
+    assert "serial" not in out
     assert persisted["serial"] == "LOCAL-SN"
 
 

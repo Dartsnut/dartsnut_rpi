@@ -37,11 +37,6 @@ def _ensure_device_info_id(device_info: Dict[str, Any]) -> Dict[str, Any]:
     if serial is not None:
         info["serial"] = serial
         persisted["serial"] = serial
-    elif str(info.get("serial", "")).strip():
-        if not str(persisted.get("serial", "")).strip():
-            persisted["serial"] = info["serial"]
-    elif str(persisted.get("serial", "")).strip():
-        info["serial"] = persisted["serial"]
 
     boot_model = str(
         device_json_identity.load_boot_device_identity().get("model", "")
@@ -51,7 +46,7 @@ def _ensure_device_info_id(device_info: Dict[str, Any]) -> Dict[str, Any]:
     if not str(persisted.get("model", "")).strip() and str(info.get("model", "")).strip():
         persisted["model"] = info["model"]
 
-    if persisted and (known_id or serial is not None or "serial" in info or "model" in info):
+    if persisted and (known_id or serial is not None or "model" in info):
         try:
             with open(path, "w", encoding="utf-8") as f:
                 json.dump(persisted, f)
