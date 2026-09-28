@@ -97,6 +97,16 @@ def normalize_games_list(config: dict) -> list:
     return games if isinstance(games, list) else []
 
 
+def is_valid_games_list(value: Any) -> bool:
+    """Return True only for an authoritative list of identified games."""
+    if not isinstance(value, list):
+        return False
+    return all(
+        isinstance(game, dict) and bool(str(game.get("id") or "").strip())
+        for game in value
+    )
+
+
 def games_settlement_patch_entries(games_cfg: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Build one-shot ready patches for games not in ready/downloading."""
     patch: list[dict[str, Any]] = []
@@ -800,13 +810,17 @@ class RemoteDeviceConfigApplier:
             deps.on_reset_confirmed()
 
         skip_game_commands = False
+        games_payload_valid = "games" not in config or is_valid_games_list(config.get("games"))
+        if not games_payload_valid:
+            _log.warning("remote config: ignoring malformed games payload")
+            skip_game_commands = True
         skip_games_dedupe = should_skip_duplicate_remote_snapshot(rt, config)
         if skip_games_dedupe:
             _log.debug(
                 "remote config: skip duplicate bridge snapshot within %.1fs",
                 _DUPLICATE_SNAPSHOT_WINDOW_SECONDS,
             )
-        if rt.awaiting_games_ready_confirmation:
+        if rt.awaiting_games_ready_confirmation and games_payload_valid:
             games_cfg = normalize_games_list(config)
             self._apply_menu_ready_from_games(ctx, games_cfg)
             self._run_startup_game_settlement(games_cfg, cfg_ts)
@@ -1018,6 +1032,8 @@ class RemoteDeviceConfigApplier:
 
             if "games" not in config:
                 games_cfg = []
+            elif not games_payload_valid:
+                games_cfg = []
             else:
                 games_cfg = normalize_games_list(config)
                 self._reconcile_local_game_folders(games_cfg)
@@ -1031,12 +1047,13 @@ class RemoteDeviceConfigApplier:
                 for g in games_cfg
                 if isinstance(g, dict) and g.get("id") is not None
             }
-            for removed_game_id in tuple(rt.remote_downloading_game_ids - incoming_ids):
-                try:
-                    deps.cancel_game_download(removed_game_id)
-                except Exception:
-                    pass
-                rt.remote_downloading_game_ids.discard(removed_game_id)
+            if games_payload_valid:
+                for removed_game_id in tuple(rt.remote_downloading_game_ids - incoming_ids):
+                    try:
+                        deps.cancel_game_download(removed_game_id)
+                    except Exception:
+                        pass
+                    rt.remote_downloading_game_ids.discard(removed_game_id)
 
             if skip_game_commands or skip_games_dedupe:
                 pass

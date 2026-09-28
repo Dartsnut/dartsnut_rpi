@@ -446,12 +446,13 @@ def ensure_game_downloaded(gameid: str, remote_version: str = "") -> bool:
             local_version or "(empty)",
             expected_version,
         )
+    api_headers = build_api_headers()
     try:
         response = retry_with_backoff(
             lambda: requests.get(
                 "https://api.dartsnut.com/v1/mobile/game/get-download-info",
                 params={"id": gameid, "version": expected_version},
-                headers=build_api_headers(),
+                headers=api_headers,
                 timeout=(5, 30),
             ),
             succeeded=lambda r: getattr(r, "status_code", None) == 200,
@@ -463,7 +464,9 @@ def ensure_game_downloaded(gameid: str, remote_version: str = "") -> bool:
                 response_payload = response.json()
             except (AttributeError, TypeError, ValueError):
                 response_payload = None
-        if _is_removed_game_response(response_payload):
+        # Without a token the API returns the same empty payload for every ID;
+        # only authenticated empty responses identify a backend-removed game.
+        if api_headers.get("Token") and _is_removed_game_response(response_payload):
             raise GameRemovedError(gameid, response_payload.get("code"))
         if response is not None and response.status_code == 200:
             if not isinstance(response_payload, dict):

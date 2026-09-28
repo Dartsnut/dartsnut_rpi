@@ -257,6 +257,7 @@ def test_ensure_game_downloaded_raises_for_removed_backend_game(monkeypatch):
         def json():
             return {"code": 1001, "data": None, "msg": "Request succeeded"}
 
+    monkeypatch.setattr("game_lifecycle.build_api_headers", lambda: {"Token": "valid"})
     monkeypatch.setattr("game_lifecycle.os.path.isdir", lambda _path: False)
     monkeypatch.setattr("game_lifecycle.requests.get", lambda *_a, **_k: _Resp())
 
@@ -279,6 +280,21 @@ def test_ensure_game_downloaded_keeps_other_empty_responses_as_failure(monkeypat
     monkeypatch.setattr("game_lifecycle.requests.get", lambda *_a, **_k: _Resp())
 
     assert ensure_game_downloaded("chess") is False
+
+
+def test_ensure_game_downloaded_does_not_remove_without_authentication(monkeypatch):
+    class _Resp:
+        status_code = 200
+
+        @staticmethod
+        def json():
+            return {"code": 1001, "data": None}
+
+    monkeypatch.setattr("game_lifecycle.os.path.isdir", lambda _path: False)
+    monkeypatch.setattr("game_lifecycle.build_api_headers", lambda: {})
+    monkeypatch.setattr("game_lifecycle.requests.get", lambda *_a, **_k: _Resp())
+
+    assert ensure_game_downloaded("doom_darts") is False
 
 
 def test_download_game_async_preserves_removed_error(monkeypatch):
