@@ -7,7 +7,7 @@ use std::env;
 use std::fs;
 use std::io::ErrorKind;
 use std::io::{BufRead, BufReader, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::os::unix::net::UnixStream;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -73,6 +73,7 @@ const WRITE_TIMEOUT_SECS: u64 = 15;
 /// small buffer is enough; when full, `send_msg` drops rather than blocks the reader.
 const OUT_CHANNEL_CAPACITY: usize = 256;
 const REALTIME_CONNECT_TIMEOUT_SECS: u64 = 10;
+static REALTIME_DNS_RESOLUTION_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 
 fn record_outbound_success(state: &mut ProbeState, latency_ms: u64) {
     state.snapshot = RestProbeSnapshot {
@@ -477,7 +478,7 @@ fn apply_initial_state_with_retry(
             }
             Ok(true) => {
                 if let Some(identity_patch) = initial_identity_patch(&patch) {
-                    rpc_apply_patch_recorded(
+                    match rpc_apply_patch_recorded(
                         client,
                         cfg,
                         identity_patch,
@@ -486,9 +487,18 @@ fn apply_initial_state_with_retry(
                         user_id,
                         rpc_lock,
                         probe_state,
-                    )?;
+                    ) {
+                        Ok(()) => return Ok(()),
+                        Err(e) => {
+                            eprintln!(
+                                "bridge: initial identity patch failed (attempt {attempt}/{max_attempts}): {e}"
+                            );
+                            last_err = Some(e);
+                        }
+                    }
+                } else {
+                    return Ok(());
                 }
-                return Ok(());
             }
             Err(e) => {
                 eprintln!(
@@ -702,6 +712,35 @@ fn handle_realtime_record(
     }
 }
 
+fn resolve_realtime_addresses(host: &str, port: u16) -> Result<Vec<SocketAddr>> {
+    if REALTIME_DNS_RESOLUTION_IN_FLIGHT.swap(true, Ordering::AcqRel) {
+        return Err(anyhow::anyhow!(
+            "realtime host resolution already in progress"
+        ));
+    }
+    let host = host.to_string();
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let result = (host.as_str(), port)
+            .to_socket_addrs()
+            .map(|addresses| addresses.collect::<Vec<_>>());
+        let _ = tx.send(result);
+        REALTIME_DNS_RESOLUTION_IN_FLIGHT.store(false, Ordering::Release);
+    });
+
+    match rx.recv_timeout(Duration::from_secs(REALTIME_CONNECT_TIMEOUT_SECS)) {
+        Ok(Ok(addresses)) if !addresses.is_empty() => Ok(addresses),
+        Ok(Ok(_)) => Err(anyhow::anyhow!("realtime host resolved to no addresses")),
+        Ok(Err(error)) => Err(anyhow::anyhow!("failed to resolve realtime host: {error}")),
+        Err(mpsc::RecvTimeoutError::Timeout) => Err(anyhow::anyhow!(
+            "realtime host resolution timed out after {REALTIME_CONNECT_TIMEOUT_SECS}s"
+        )),
+        Err(mpsc::RecvTimeoutError::Disconnected) => Err(anyhow::anyhow!(
+            "realtime host resolver stopped unexpectedly"
+        )),
+    }
+}
+
 fn connect_realtime(url: &str) -> Result<tungstenite::WebSocket<MaybeTlsStream<TcpStream>>> {
     let parsed = Url::parse(url).context("invalid realtime websocket url")?;
     let host = parsed
@@ -710,14 +749,12 @@ fn connect_realtime(url: &str) -> Result<tungstenite::WebSocket<MaybeTlsStream<T
     let port = parsed
         .port_or_known_default()
         .context("realtime websocket url has no port")?;
-    let mut addresses = (host, port)
-        .to_socket_addrs()
-        .with_context(|| format!("failed to resolve realtime host {host}"))?;
+    let addresses = resolve_realtime_addresses(host, port)?;
     let deadline = Instant::now() + Duration::from_secs(REALTIME_CONNECT_TIMEOUT_SECS);
     let mut stream = None;
     let mut last_error = None;
 
-    for address in &mut addresses {
+    for address in addresses {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             break;
@@ -1490,6 +1527,80 @@ mod tests {
             body.get("p_source"),
             Some(&json!(SOURCE_SUPABASE_BRIDGE_INIT))
         );
+    }
+
+    #[test]
+    fn existing_row_identity_patch_retries_after_transient_failure() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        listener
+            .set_nonblocking(true)
+            .expect("set listener nonblocking");
+        let (tx, rx) = mpsc::channel();
+        let server = thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut index = 0;
+            while index < 4 && Instant::now() < deadline {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let mut buf = [0u8; 8192];
+                        let n = stream.read(&mut buf).unwrap_or(0);
+                        let request = String::from_utf8_lossy(&buf[..n]).to_string();
+                        tx.send(request).expect("send request");
+                        let (status, status_text, body): (u16, &str, &[u8]) = if index == 1 {
+                            (500, "Internal Server Error", b"temporary")
+                        } else if index == 0 || index == 2 {
+                            (200, "OK", br#"[{"device_id":"AA:BB:CC:DD:EE:FF"}]"#)
+                        } else {
+                            (200, "OK", b"{}")
+                        };
+                        let response = format!(
+                            "HTTP/1.1 {status} {status_text}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = stream.write_all(response.as_bytes());
+                        let _ = stream.write_all(body);
+                        index += 1;
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let cfg = SupabaseConfig {
+            url: format!("http://127.0.0.1:{}", addr.port()),
+            key: "test-key".to_string(),
+            device_id: "AA:BB:CC:DD:EE:FF".to_string(),
+            local_serial: Some("SN-1".to_string()),
+        };
+        let client = Client::builder()
+            .timeout(Duration::from_secs(3))
+            .build()
+            .expect("client");
+        let rpc_lock = Arc::new(Mutex::new(()));
+        let probe_state = Arc::new(Mutex::new(ProbeState::default()));
+
+        apply_initial_state_with_retry(
+            &client,
+            &cfg,
+            json!({"device_info": {"id": "AA:BB:CC:DD:EE:FF", "sn": "SN-1"}}),
+            &rpc_lock,
+            &probe_state,
+            None,
+        )
+        .expect("identity patch retry");
+
+        let requests: Vec<String> = (0..4)
+            .map(|_| rx.recv_timeout(Duration::from_secs(5)).expect("request"))
+            .collect();
+        let _ = server.join();
+        assert!(requests[0].starts_with("GET /rest/v1/remote_devices?"));
+        assert!(requests[1].starts_with("POST /rest/v1/rpc/apply_remote_device_patch_v3 "));
+        assert!(requests[2].starts_with("GET /rest/v1/remote_devices?"));
+        assert!(requests[3].starts_with("POST /rest/v1/rpc/apply_remote_device_patch_v3 "));
     }
 
     #[test]

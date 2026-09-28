@@ -783,6 +783,7 @@ def _merge_remote_and_local(remote: Dict[str, Any]) -> Dict[str, Any]:
                         merged[key] = {**existing_info, **local_info}
                 else:
                     merged[key] = local_initial[key]
+        merged["device_updated_at"] = local_device.get("updated_at", "") or ""
     use_local_pages = False
     if local_pages_ts and remote_pages_ts:
         use_local_pages = local_pages_ts > remote_pages_ts

@@ -21,9 +21,14 @@ _UDP_BROADCAST_THREAD_ENABLED = False
 def _ensure_device_info_id(device_info: Dict[str, Any]) -> Dict[str, Any]:
     info = dict(device_info or {})
     path = os.path.join(os.getcwd(), "device.json")
-    persisted = device_json_identity.reconcile_device_json_identity(
-        path, device_info=info
-    )
+    can_persist, _ = device_json_identity._read_local_device_json(path)
+    try:
+        persisted = device_json_identity.reconcile_device_json_identity(
+            path, device_info=info
+        )
+    except Exception as e:
+        _log.warning("Could not reconcile local device identity: %s", e)
+        persisted = {}
 
     ble_mac = device_json_identity.resolve_ble_mac({**persisted, **info})
     known_id = ble_mac or device_json_identity.normalize_device_id(info.get("id"))
@@ -46,13 +51,16 @@ def _ensure_device_info_id(device_info: Dict[str, Any]) -> Dict[str, Any]:
     if not str(persisted.get("model", "")).strip() and str(info.get("model", "")).strip():
         persisted["model"] = info["model"]
 
-    if persisted and (known_id or serial is not None or "model" in info):
+    if can_persist and persisted and (known_id or serial is not None or "model" in info):
         try:
             with open(path, "w", encoding="utf-8") as f:
                 json.dump(persisted, f)
         except Exception:
             pass
-    device_json_identity.verify_and_repair_device_json(path)
+    try:
+        device_json_identity.verify_and_repair_device_json(path)
+    except Exception as e:
+        _log.warning("Could not verify local device identity: %s", e)
     return info
 
 

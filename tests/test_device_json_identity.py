@@ -74,6 +74,23 @@ def test_verify_skips_serial_repair_when_serial_file_missing(tmp_path, monkeypat
     data = json.loads(path.read_text(encoding="utf-8"))
     assert "serial" not in data
     assert data["model"] == "PixelDart"
+
+def test_identity_repair_preserves_malformed_device_json(tmp_path, monkeypatch):
+    path = tmp_path / "device.json"
+    serial_path = tmp_path / "serial.txt"
+    original = b"{not-json"
+    path.write_bytes(original)
+    serial_path.write_text("SERIAL-42\n", encoding="utf-8")
+    monkeypatch.setattr(device_json_identity, "BOOT_SERIAL_FILE", str(serial_path))
+    monkeypatch.setattr(
+        device_json_identity,
+        "get_bluetooth_adapter_address",
+        lambda: "aa:bb:cc:dd:ee:ff",
+    )
+
+    assert device_json_identity.reconcile_device_json_identity(str(path)) == {}
+    assert not device_json_identity.verify_and_repair_device_json(str(path))
+    assert path.read_bytes() == original
 def test_reconcile_repairs_local_identity_from_ble_and_serial(tmp_path, monkeypatch):
     device_path = tmp_path / "device.json"
     serial_path = tmp_path / "serial.txt"

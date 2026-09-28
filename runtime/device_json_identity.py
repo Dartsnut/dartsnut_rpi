@@ -69,6 +69,22 @@ def canonicalize_identity(
     return out
 
 
+def _read_local_device_json(path: str) -> tuple[bool, Dict[str, Any]]:
+    """Return whether ``path`` is safe to repair and its parsed contents."""
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            raw = json.load(f)
+    except FileNotFoundError:
+        return True, {}
+    except Exception as e:
+        _log.warning("could not read local device.json %s: %s", path, e)
+        return False, {}
+    if not isinstance(raw, dict):
+        _log.warning("local device.json is not an object: %s", path)
+        return False, {}
+    return True, dict(raw)
+
+
 def reconcile_device_json_identity(
     path: Optional[str] = None,
     *,
@@ -80,14 +96,9 @@ def reconcile_device_json_identity(
         _log.error("refusing to write boot serial source: %s", resolved_path)
         return {}
 
-    existing: Dict[str, Any] = {}
-    try:
-        with open(resolved_path, "r", encoding="utf-8") as f:
-            raw = json.load(f)
-        if isinstance(raw, dict):
-            existing = dict(raw)
-    except Exception:
-        pass
+    can_repair, existing = _read_local_device_json(resolved_path)
+    if not can_repair:
+        return {}
 
     source = {**existing, **dict(device_info or {})}
     ble_mac = resolve_ble_mac(source)
@@ -164,14 +175,9 @@ def verify_and_repair_device_json(path: Optional[str] = None) -> bool:
         _log.error("refusing to write boot serial source: %s", resolved)
         return False
 
-    data: Dict[str, Any]
-    try:
-        with open(resolved, "r", encoding="utf-8") as f:
-            raw = json.load(f)
-        data = raw if isinstance(raw, dict) else {}
-    except Exception as e:
-        _log.warning("verify device.json: could not read %s: %s", resolved, e)
-        data = {}
+    can_repair, data = _read_local_device_json(resolved)
+    if not can_repair:
+        return False
 
     boot = load_boot_device_identity()
     serial = load_boot_serial()

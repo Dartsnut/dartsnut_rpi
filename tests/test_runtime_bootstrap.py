@@ -64,6 +64,33 @@ def test_ensure_device_info_id_does_not_invent_serial_without_source(
     assert persisted["model"] == "PixelBoard"
     assert persisted["brightness"] == "9"
 
+def test_ensure_device_info_id_continues_when_identity_repair_fails(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+
+    def fail_reconcile(*_args, **_kwargs):
+        raise PermissionError("device.json is read-only")
+
+    monkeypatch.setattr(
+        device_json_identity,
+        "reconcile_device_json_identity",
+        fail_reconcile,
+    )
+
+    out = bootstrap._ensure_device_info_id({"id": "AA:BB:CC:DD:EE:FF"})
+
+    assert out["id"] == "AA:BB:CC:DD:EE:FF"
+
+def test_ensure_device_info_id_preserves_malformed_device_json(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    device_path = tmp_path / "device.json"
+    original = b"{not-json"
+    device_path.write_bytes(original)
+
+    out = bootstrap._ensure_device_info_id({"id": "AA:BB:CC:DD:EE:FF"})
+
+    assert out["id"] == "AA:BB:CC:DD:EE:FF"
+    assert device_path.read_bytes() == original
+
 
 def test_ensure_device_info_id_does_not_copy_serial_without_source(
     tmp_path, monkeypatch

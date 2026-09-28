@@ -378,6 +378,34 @@ def test_merge_remote_and_local_does_not_hide_missing_device_id(monkeypatch):
     assert merged["games"] == []
     assert merged["last_update_source"] == "supabase_bridge"
 
+def test_merge_remote_and_local_preserves_newer_local_timestamp(monkeypatch):
+    monkeypatch.setattr(
+        ssb.device_json_identity,
+        "reconcile_device_json_identity",
+        lambda: {"updated_at": "2026-04-23T12:00:00"},
+    )
+    monkeypatch.setattr(
+        ssb,
+        "_build_initial_state",
+        lambda _device: {
+            "brightness": 20,
+            "device_info": {},
+            "firmware": {"version": "local", "update": False},
+        },
+    )
+    monkeypatch.setattr(ssb, "resolve_device_model", lambda: "PixelBoard")
+    monkeypatch.setattr(ssb.os.path, "isfile", lambda _path: False)
+
+    merged = ssb._merge_remote_and_local(
+        {
+            "device_updated_at": "2026-04-23T11:00:00",
+            "brightness": 5,
+        }
+    )
+
+    assert merged["brightness"] == 20
+    assert merged["device_updated_at"] == "2026-04-23T12:00:00"
+
 
 
 def test_merge_remote_and_local_does_not_replace_remote_games_with_local_newer_device(
