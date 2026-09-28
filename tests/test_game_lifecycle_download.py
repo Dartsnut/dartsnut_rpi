@@ -2,6 +2,9 @@ import hashlib
 import io
 import subprocess
 import tarfile
+import threading
+
+import pytest
 
 import game_lifecycle
 from game_lifecycle import (
@@ -245,6 +248,58 @@ def test_ensure_game_downloaded_retries_info_fetch(monkeypatch):
     assert ensure_game_downloaded("chess") is True
     assert calls["requests"] == 2
     assert calls["download"] == [("https://example.com/chess.tar.gz", "abc123", "chess")]
+
+def test_ensure_game_downloaded_raises_for_removed_backend_game(monkeypatch):
+    class _Resp:
+        status_code = 200
+
+        @staticmethod
+        def json():
+            return {"code": 1001, "data": None, "msg": "Request succeeded"}
+
+    monkeypatch.setattr("game_lifecycle.os.path.isdir", lambda _path: False)
+    monkeypatch.setattr("game_lifecycle.requests.get", lambda *_a, **_k: _Resp())
+
+    with pytest.raises(game_lifecycle.GameRemovedError) as exc_info:
+        ensure_game_downloaded("doom_darts", "1.0.1")
+
+    assert exc_info.value.game_id == "doom_darts"
+    assert exc_info.value.response_code == "1001"
+
+
+def test_ensure_game_downloaded_keeps_other_empty_responses_as_failure(monkeypatch):
+    class _Resp:
+        status_code = 200
+
+        @staticmethod
+        def json():
+            return {"code": 2001, "data": None}
+
+    monkeypatch.setattr("game_lifecycle.os.path.isdir", lambda _path: False)
+    monkeypatch.setattr("game_lifecycle.requests.get", lambda *_a, **_k: _Resp())
+
+    assert ensure_game_downloaded("chess") is False
+
+
+def test_download_game_async_preserves_removed_error(monkeypatch):
+    failure = []
+    completed = threading.Event()
+
+    def _raise_removed(_game_id, _version):
+        raise game_lifecycle.GameRemovedError("doom_darts", "1001")
+
+    def _on_failure(game_id, error):
+        failure.append((game_id, error))
+        completed.set()
+
+    monkeypatch.setattr(game_lifecycle, "ensure_game_downloaded", _raise_removed)
+
+    assert game_lifecycle.download_game_async(
+        "doom_darts", on_failure=_on_failure
+    ) is True
+    assert completed.wait(1)
+    assert failure[0][0] == "doom_darts"
+    assert isinstance(failure[0][1], game_lifecycle.GameRemovedError)
 
 
 def test_download_game_file_installs_archive_into_game_id_folder(monkeypatch, tmp_path):

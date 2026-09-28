@@ -454,3 +454,58 @@ def test_remote_device_commands_table_contract():
     assert rows[0]["started_at"] is None
     assert rows[0]["stop_requested_at"].startswith("2026-07-08T01:02:03")
     assert rows[0]["last_update_source"] == "integration_test"
+
+def test_apply_remote_device_patch_v3_removes_only_requested_game():
+    base_url, api_key = _require_contract_env()
+    headers = {
+        "apikey": api_key,
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+    }
+    device_id = f"ITEST-GAMES-REMOVE-{uuid.uuid4()}"
+    rpc_url = f"{base_url}/rest/v1/rpc/apply_remote_device_patch_v3"
+    row_url = f"{base_url}/rest/v1/remote_devices"
+
+    seed = requests.post(
+        rpc_url,
+        headers=headers,
+        json={
+            "p_device_id": device_id,
+            "p_patch": {
+                "games": [
+                    {"id": "g-remove", "status": "ready", "version": "1"},
+                    {"id": "g-keep", "status": "ready", "version": "1"},
+                ]
+            },
+            "p_full": True,
+            "p_source": "supabase_bridge",
+            "p_user_id": None,
+        },
+        timeout=15,
+    )
+    assert seed.status_code in (200, 201), seed.text
+
+    removal = requests.post(
+        rpc_url,
+        headers=headers,
+        json={
+            "p_device_id": device_id,
+            "p_patch": {"games": [{"id": "g-remove", "status": "removed"}]},
+            "p_full": False,
+            "p_source": "supabase_bridge",
+            "p_user_id": None,
+        },
+        timeout=15,
+    )
+    assert removal.status_code in (200, 201), removal.text
+
+    query = requests.get(
+        row_url,
+        headers=headers,
+        params={"device_id": f"eq.{device_id}", "select": "state"},
+        timeout=15,
+    )
+    assert query.status_code == 200, query.text
+    assert query.json()[0]["state"]["games"] == [
+        {"id": "g-keep", "status": "ready", "version": "1"}
+    ]

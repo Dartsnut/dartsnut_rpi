@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - fix: reconcile local and remote device identity with the BLE MAC and `/boot/serial.txt` without writing the boot serial file
+- fix: remove games from remote configuration when the download API reports backend code `1001` with no game data
 
 
 ## [1.0.25] - 2026-01-27
