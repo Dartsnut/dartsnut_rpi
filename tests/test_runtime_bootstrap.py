@@ -35,13 +35,11 @@ def test_ensure_device_info_id_backfills_from_ble_mac_and_persists(tmp_path, mon
     out = bootstrap._ensure_device_info_id(device_info)
 
     assert out["id"] == "AA:BB:CC:DD:EE:FF"
-    assert out["serial"] == device_json_identity.FACTORY_PLACEHOLDER_SERIAL
     persisted = json.loads(device_path.read_text(encoding="utf-8"))
     assert persisted["id"] == "AA:BB:CC:DD:EE:FF"
-    assert persisted["serial"] == device_json_identity.FACTORY_PLACEHOLDER_SERIAL
 
 
-def test_ensure_device_info_id_assigns_factory_serial_when_model_only(
+def test_ensure_device_info_id_does_not_invent_serial_without_source(
     tmp_path, monkeypatch
 ):
     monkeypatch.chdir(tmp_path)
@@ -61,15 +59,70 @@ def test_ensure_device_info_id_assigns_factory_serial_when_model_only(
     out = bootstrap._ensure_device_info_id(device_info)
 
     assert out["id"] == "AA:BB:CC:DD:EE:FF"
-    assert out["serial"] == device_json_identity.FACTORY_PLACEHOLDER_SERIAL
     assert out["model"] == "PixelBoard"
     persisted = json.loads(device_path.read_text(encoding="utf-8"))
-    assert persisted["serial"] == device_json_identity.FACTORY_PLACEHOLDER_SERIAL
     assert persisted["model"] == "PixelBoard"
     assert persisted["brightness"] == "9"
 
+def test_ensure_device_info_id_continues_when_identity_repair_fails(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
 
-def test_ensure_device_info_id_persists_when_incoming_identity_complete(
+    def fail_reconcile(*_args, **_kwargs):
+        raise PermissionError("device.json is read-only")
+
+    monkeypatch.setattr(
+        device_json_identity,
+        "reconcile_device_json_identity",
+        fail_reconcile,
+    )
+
+    out = bootstrap._ensure_device_info_id({"id": "AA:BB:CC:DD:EE:FF"})
+
+    assert out["id"] == "AA:BB:CC:DD:EE:FF"
+
+def test_ensure_device_info_id_preserves_malformed_device_json(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    device_path = tmp_path / "device.json"
+    original = b"{not-json"
+    device_path.write_bytes(original)
+
+    out = bootstrap._ensure_device_info_id({"id": "AA:BB:CC:DD:EE:FF"})
+
+    assert out["id"] == "AA:BB:CC:DD:EE:FF"
+    assert device_path.read_bytes() == original
+
+
+def test_ensure_device_info_id_does_not_copy_serial_without_source(
+    tmp_path, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    device_path = tmp_path / "device.json"
+    device_path.write_text(
+        json.dumps(
+            {
+                "id": "AA:BB:CC:DD:EE:FF",
+                "serial": "LOCAL-SN",
+                "model": "PixelDart",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(device_json_identity, "load_boot_serial", lambda: None)
+    monkeypatch.setattr(device_json_identity, "load_boot_device_identity", lambda: {})
+
+    bootstrap._ensure_device_info_id(
+        {
+            "id": "AA:BB:CC:DD:EE:FF",
+            "serial": "INCOMING-SN",
+            "model": "PixelDart",
+        }
+    )
+
+    persisted = json.loads(device_path.read_text(encoding="utf-8"))
+    assert persisted["serial"] == "LOCAL-SN"
+
+def test_ensure_device_info_id_does_not_persist_serial_without_source(
     tmp_path, monkeypatch
 ):
     monkeypatch.chdir(tmp_path)
@@ -92,7 +145,7 @@ def test_ensure_device_info_id_persists_when_incoming_identity_complete(
     assert out["id"] == "AA:BB:CC:DD:EE:FF"
     persisted = json.loads(device_path.read_text(encoding="utf-8"))
     assert persisted["id"] == "AA:BB:CC:DD:EE:FF"
-    assert persisted["serial"] == "SN-001"
+    assert "serial" not in persisted
     assert persisted["model"] == "PixelDart"
 
 
@@ -113,11 +166,9 @@ def test_ensure_device_info_id_reads_missing_identity_from_boot(
     out = bootstrap._ensure_device_info_id(device_info)
 
     assert out["id"] == "AA:BB:CC:DD:EE:FF"
-    assert out["serial"] == "BOOT-SN"
     assert out["model"] == "PixelBoard"
     persisted = json.loads(device_path.read_text(encoding="utf-8"))
     assert persisted["id"] == "AA:BB:CC:DD:EE:FF"
-    assert persisted["serial"] == "BOOT-SN"
     assert persisted["model"] == "PixelBoard"
 
 
@@ -140,12 +191,60 @@ def test_ensure_device_info_id_backfills_identity_when_id_already_exists(
     out = bootstrap._ensure_device_info_id({"id": "AA:BB:CC:DD:EE:FF"})
 
     assert out["id"] == "AA:BB:CC:DD:EE:FF"
-    assert out["serial"] == "BOOT-SN2"
     assert out["model"] == "PixelDart"
     persisted = json.loads(device_path.read_text(encoding="utf-8"))
     assert persisted["id"] == "AA:BB:CC:DD:EE:FF"
-    assert persisted["serial"] == "BOOT-SN2"
     assert persisted["model"] == "PixelDart"
+def test_ensure_device_info_id_repairs_id_and_serial_from_local_authorities(
+    tmp_path, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    device_path = tmp_path / "device.json"
+    serial_path = tmp_path / "serial.txt"
+    device_path.write_text(
+        json.dumps({"id": "00:00:00:00:00:01", "serial": "OLD"}),
+        encoding="utf-8",
+    )
+    serial_path.write_text("BOOT-SN\n", encoding="utf-8")
+    monkeypatch.setattr(device_json_identity, "BOOT_SERIAL_FILE", str(serial_path))
+    monkeypatch.setattr(
+        device_json_identity,
+        "get_bluetooth_adapter_address",
+        lambda: "aa:bb:cc:dd:ee:ff",
+    )
+
+    out = bootstrap._ensure_device_info_id({"id": "00:00:00:00:00:01"})
+    persisted = json.loads(device_path.read_text(encoding="utf-8"))
+
+    assert out["id"] == "AA:BB:CC:DD:EE:FF"
+    assert out["serial"] == "BOOT-SN"
+    assert persisted["id"] == "AA:BB:CC:DD:EE:FF"
+    assert persisted["serial"] == "BOOT-SN"
+
+
+def test_ensure_device_info_id_does_not_copy_persisted_serial_without_source(
+    tmp_path, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    device_path = tmp_path / "device.json"
+    serial_path = tmp_path / "serial.txt"
+    device_path.write_text(
+        json.dumps({"id": "00:00:00:00:00:01", "serial": "LOCAL-SN"}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(device_json_identity, "BOOT_SERIAL_FILE", str(serial_path))
+    monkeypatch.setattr(
+        device_json_identity,
+        "get_bluetooth_adapter_address",
+        lambda: "aa:bb:cc:dd:ee:ff",
+    )
+
+    out = bootstrap._ensure_device_info_id({"id": "00:00:00:00:00:01"})
+    persisted = json.loads(device_path.read_text(encoding="utf-8"))
+
+    assert out["id"] == "AA:BB:CC:DD:EE:FF"
+    assert "serial" not in out
+    assert persisted["serial"] == "LOCAL-SN"
 
 
 def test_start_background_subsystems_does_not_start_udp_broadcast_thread(monkeypatch):

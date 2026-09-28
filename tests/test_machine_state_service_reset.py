@@ -2,6 +2,7 @@ import json
 import os
 
 from machine_state_service import MachineStateService
+from runtime import device_json_identity
 
 
 def _service_for_tests():
@@ -230,4 +231,61 @@ def test_set_volume_does_not_introduce_identity_when_missing(tmp_path, monkeypat
         payload = json.load(f)
     assert "serial" not in payload
     assert "model" not in payload
+    assert payload["volume"] == "55"
+def test_local_write_repairs_id_and_serial_from_authorities(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    device_path = tmp_path / "device.json"
+    serial_path = tmp_path / "serial.txt"
+    device_path.write_text(
+        json.dumps({"id": "00:00:00:00:00:01", "serial": "OLD", "volume": "10"}),
+        encoding="utf-8",
+    )
+    serial_path.write_text("BOOT-SN\n", encoding="utf-8")
+    monkeypatch.setattr(device_json_identity, "BOOT_SERIAL_FILE", str(serial_path))
+    monkeypatch.setattr(
+        device_json_identity,
+        "get_bluetooth_adapter_address",
+        lambda: "aa:bb:cc:dd:ee:ff",
+    )
+
+    service = MachineStateService(
+        ctx=None,
+        set_brightness_hardware=lambda _v: None,
+        get_device_info=lambda: json.loads(device_path.read_text(encoding="utf-8")),
+        reload_pages_from_conf=lambda _ctx: None,
+    )
+    service.set_volume(55)
+
+    payload = json.loads(device_path.read_text(encoding="utf-8"))
+    assert payload["id"] == "AA:BB:CC:DD:EE:FF"
+    assert payload["serial"] == "BOOT-SN"
+    assert payload["volume"] == "55"
+
+
+def test_local_write_skips_serial_repair_without_serial_file(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    device_path = tmp_path / "device.json"
+    serial_path = tmp_path / "serial.txt"
+    device_path.write_text(
+        json.dumps({"id": "00:00:00:00:00:01", "serial": "LOCAL-SN", "volume": "10"}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(device_json_identity, "BOOT_SERIAL_FILE", str(serial_path))
+    monkeypatch.setattr(
+        device_json_identity,
+        "get_bluetooth_adapter_address",
+        lambda: "aa:bb:cc:dd:ee:ff",
+    )
+
+    service = MachineStateService(
+        ctx=None,
+        set_brightness_hardware=lambda _v: None,
+        get_device_info=lambda: json.loads(device_path.read_text(encoding="utf-8")),
+        reload_pages_from_conf=lambda _ctx: None,
+    )
+    service.set_volume(55)
+
+    payload = json.loads(device_path.read_text(encoding="utf-8"))
+    assert payload["id"] == "AA:BB:CC:DD:EE:FF"
+    assert payload["serial"] == "LOCAL-SN"
     assert payload["volume"] == "55"

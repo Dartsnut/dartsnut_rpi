@@ -59,7 +59,7 @@ def test_current_presence_user_id_keeps_opaque_token_anonymous(monkeypatch):
 def test_build_initial_state_includes_remote_parity_fields(monkeypatch):
     monkeypatch.setattr(ssb.os.path, "isfile", lambda _p: False)
     monkeypatch.setattr(ssb, "resolve_device_model", lambda: "PixelBoard")
-
+    monkeypatch.setattr(ssb.device_json_identity, "load_boot_serial", lambda: "SN123")
     state = ssb._build_initial_state(
         {
             "id": "AA:BB:CC:DD:EE:FF",
@@ -184,6 +184,7 @@ def test_coerce_pages_games_lists_does_not_invent_bluetooth():
 
 def test_sanitize_firmware_partial_patch_drops_read_only_fields(monkeypatch):
     monkeypatch.setattr(ssb, "resolve_device_model", lambda: "PixelBoard")
+    monkeypatch.setattr(ssb.device_json_identity, "load_boot_serial", lambda: "S1")
     out = ssb._sanitize_firmware_partial_patch(
         {
             "brightness": 70,
@@ -214,6 +215,42 @@ def test_sanitize_firmware_partial_patch_drops_read_only_fields(monkeypatch):
         },
         "firmware": {"version": "1.2.3", "update": False},
     }
+def test_sanitize_identity_patch_uses_hardware_and_serial_authorities(monkeypatch):
+    monkeypatch.setattr(
+        ssb.device_json_identity,
+        "get_bluetooth_adapter_address",
+        lambda: "aa:bb:cc:dd:ee:ff",
+    )
+    monkeypatch.setattr(ssb.device_json_identity, "load_boot_serial", lambda: "BOOT-SN")
+    monkeypatch.setattr(ssb, "resolve_device_model", lambda: "PixelBoard")
+
+    out = ssb._sanitize_device_info_patch(
+        {"id": "00:00:00:00:00:01", "sn": "STALE", "model": "PixelDart"}
+    )
+
+    assert out == {
+        "id": "AA:BB:CC:DD:EE:FF",
+        "sn": "BOOT-SN",
+        "model": "PixelBoard",
+    }
+
+
+def test_sanitize_identity_patch_skips_serial_without_serial_file(monkeypatch):
+    monkeypatch.setattr(ssb.device_json_identity, "load_boot_serial", lambda: None)
+
+    out = ssb._sanitize_device_info_patch(
+        {"id": "AA:BB:CC:DD:EE:FF", "sn": "STALE"}
+    )
+
+    assert out == {"id": "AA:BB:CC:DD:EE:FF"}
+def test_build_initial_state_omits_serial_without_serial_file(monkeypatch):
+    monkeypatch.setattr(ssb.device_json_identity, "load_boot_serial", lambda: None)
+
+    state = ssb._build_initial_state(
+        {"id": "AA:BB:CC:DD:EE:FF", "serial": "LOCAL"}
+    )
+
+    assert "sn" not in state["device_info"]
 
 
 def test_sanitize_firmware_partial_patch_keeps_game_identity_only_for_lookup():
@@ -320,7 +357,7 @@ def test_publish_device_state_update_sanitizes_partial_payload(monkeypatch):
     ]
 
 
-def test_merge_remote_and_local_preserves_device_id(monkeypatch):
+def test_merge_remote_and_local_does_not_hide_missing_device_id(monkeypatch):
     monkeypatch.setattr(ssb.os.path, "isfile", lambda _p: False)
     monkeypatch.setattr(ssb, "resolve_device_model", lambda: "PixelBoard")
     monkeypatch.setattr(
@@ -335,11 +372,39 @@ def test_merge_remote_and_local_preserves_device_id(monkeypatch):
             "device_info": {"model": "PixelDart"},
         }
     )
-    assert merged["device_info"]["id"] == "AA:BB:CC:DD:EE:FF"
+    assert "id" not in merged["device_info"]
     assert merged["device_info"]["model"] == "PixelBoard"
     assert merged["pages"] == []
     assert merged["games"] == []
     assert merged["last_update_source"] == "supabase_bridge"
+
+def test_merge_remote_and_local_preserves_newer_local_timestamp(monkeypatch):
+    monkeypatch.setattr(
+        ssb.device_json_identity,
+        "reconcile_device_json_identity",
+        lambda: {"updated_at": "2026-04-23T12:00:00"},
+    )
+    monkeypatch.setattr(
+        ssb,
+        "_build_initial_state",
+        lambda _device: {
+            "brightness": 20,
+            "device_info": {},
+            "firmware": {"version": "local", "update": False},
+        },
+    )
+    monkeypatch.setattr(ssb, "resolve_device_model", lambda: "PixelBoard")
+    monkeypatch.setattr(ssb.os.path, "isfile", lambda _path: False)
+
+    merged = ssb._merge_remote_and_local(
+        {
+            "device_updated_at": "2026-04-23T11:00:00",
+            "brightness": 5,
+        }
+    )
+
+    assert merged["brightness"] == 20
+    assert merged["device_updated_at"] == "2026-04-23T12:00:00"
 
 
 
@@ -394,6 +459,7 @@ def test_request_device_reset_state_includes_device_info_from_file(monkeypatch, 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(ssb, "resolve_pixeldarts_hardware_version", lambda: "")
     monkeypatch.setattr(ssb, "resolve_device_model", lambda: "PixelDart")
+    monkeypatch.setattr(ssb.device_json_identity, "load_boot_serial", lambda: "S1")
     with open(tmp_path / "device.json", "w", encoding="utf-8") as f:
         json.dump(
             {

@@ -2,11 +2,12 @@ use anyhow::{Context, Result};
 use chrono::Utc;
 use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use std::env;
 use std::fs;
 use std::io::ErrorKind;
 use std::io::{BufRead, BufReader, Write};
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::os::unix::net::UnixStream;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,7 +16,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 use tungstenite::stream::MaybeTlsStream;
-use tungstenite::{connect, Message};
+use tungstenite::{client_tls, Message};
 use url::Url;
 
 const EMBEDDED_SUPABASE_URL: Option<&str> = option_env!("DARTSNUT_EMBEDDED_SUPABASE_URL");
@@ -46,6 +47,8 @@ struct SupabaseConfig {
     url: String,
     key: String,
     device_id: String,
+    // Python supplies this only when /boot/serial.txt exists.
+    local_serial: Option<String>,
 }
 
 #[derive(Clone, Default)]
@@ -69,6 +72,8 @@ const WRITE_TIMEOUT_SECS: u64 = 15;
 /// Bounded outbound queue depth. Snapshots are latest-wins on the Python side, so a
 /// small buffer is enough; when full, `send_msg` drops rather than blocks the reader.
 const OUT_CHANNEL_CAPACITY: usize = 256;
+const REALTIME_CONNECT_TIMEOUT_SECS: u64 = 10;
+static REALTIME_DNS_RESOLUTION_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 
 fn record_outbound_success(state: &mut ProbeState, latency_ms: u64) {
     state.snapshot = RestProbeSnapshot {
@@ -127,10 +132,15 @@ fn load_supabase_config() -> Result<SupabaseConfig> {
                 "UNKNOWN-DEVICE".to_string()
             })
         });
+    let local_serial = env::var("DARTSNUT_SUPABASE_LOCAL_SERIAL")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
     Ok(SupabaseConfig {
         url,
         key,
         device_id,
+        local_serial,
     })
 }
 
@@ -416,6 +426,22 @@ fn run_rest_probe_loop(
     }
 }
 
+fn initial_identity_patch(patch: &Value) -> Option<Value> {
+    let info = patch.get("device_info")?.as_object()?;
+    let mut identity = Map::new();
+    for key in ["id", "sn"] {
+        if let Some(value) = info.get(key) {
+            if !value.is_null() {
+                identity.insert(key.to_string(), value.clone());
+            }
+        }
+    }
+    if identity.is_empty() {
+        None
+    } else {
+        Some(json!({"device_info": Value::Object(identity)}))
+    }
+}
 fn apply_initial_state_with_retry(
     client: &Client,
     cfg: &SupabaseConfig,
@@ -451,7 +477,28 @@ fn apply_initial_state_with_retry(
                 }
             }
             Ok(true) => {
-                return Ok(());
+                if let Some(identity_patch) = initial_identity_patch(&patch) {
+                    match rpc_apply_patch_recorded(
+                        client,
+                        cfg,
+                        identity_patch,
+                        false,
+                        Some(SOURCE_SUPABASE_BRIDGE_INIT),
+                        user_id,
+                        rpc_lock,
+                        probe_state,
+                    ) {
+                        Ok(()) => return Ok(()),
+                        Err(e) => {
+                            eprintln!(
+                                "bridge: initial identity patch failed (attempt {attempt}/{max_attempts}): {e}"
+                            );
+                            last_err = Some(e);
+                        }
+                    }
+                } else {
+                    return Ok(());
+                }
             }
             Err(e) => {
                 eprintln!(
@@ -595,9 +642,41 @@ fn is_game_state_payload(state: &Value) -> bool {
     state.get("games").and_then(|v| v.as_array()).is_some()
 }
 
-fn should_filter_bridge_echo(source: &str, state: &Value) -> bool {
+fn device_identity_mismatch(state: &Value, device_id: &str, local_serial: Option<&str>) -> bool {
+    let expected_id = normalize_mac(device_id);
+    let info = state.get("device_info").and_then(Value::as_object);
+    let Some(info) = info else {
+        return expected_id.is_some() || local_serial.is_some();
+    };
+
+    if let Some(expected_id) = expected_id {
+        let remote_id = info.get("id").and_then(Value::as_str).unwrap_or("").trim();
+        if remote_id != expected_id {
+            return true;
+        }
+    }
+    if let Some(expected_serial) = local_serial {
+        let remote_serial = info
+            .get("sn")
+            .or_else(|| info.get("serial"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        if remote_serial != expected_serial {
+            return true;
+        }
+    }
+    false
+}
+
+fn should_filter_bridge_echo(
+    source: &str,
+    state: &Value,
+    device_id: &str,
+    local_serial: Option<&str>,
+) -> bool {
     if source == SOURCE_SUPABASE_BRIDGE_HEARTBEAT {
-        return true;
+        return !device_identity_mismatch(state, device_id, local_serial);
     }
     if source == SOURCE_SUPABASE_BRIDGE_INIT {
         return false;
@@ -605,12 +684,14 @@ fn should_filter_bridge_echo(source: &str, state: &Value) -> bool {
     source == SOURCE_SUPABASE_BRIDGE
         && !is_reset_confirmation_state(state)
         && !is_game_state_payload(state)
+        && !device_identity_mismatch(state, device_id, local_serial)
 }
 
 fn handle_realtime_record(
     record: &Value,
     writer: &OutSender,
     realtime_connected: &Arc<AtomicBool>,
+    cfg: &SupabaseConfig,
     emit_health: &dyn Fn(&str),
 ) {
     let state = match record.get("state") {
@@ -621,7 +702,7 @@ fn handle_realtime_record(
         .get("last_update_source")
         .and_then(|v| v.as_str())
         .unwrap_or("");
-    if should_filter_bridge_echo(source, &state) {
+    if should_filter_bridge_echo(source, &state, &cfg.device_id, cfg.local_serial.as_deref()) {
         return;
     }
     let config_payload = build_config_payload(record, &state);
@@ -629,6 +710,81 @@ fn handle_realtime_record(
         realtime_connected.store(true, Ordering::Relaxed);
         emit_health("connected");
     }
+}
+
+fn resolve_realtime_addresses(host: &str, port: u16) -> Result<Vec<SocketAddr>> {
+    if REALTIME_DNS_RESOLUTION_IN_FLIGHT.swap(true, Ordering::AcqRel) {
+        return Err(anyhow::anyhow!(
+            "realtime host resolution already in progress"
+        ));
+    }
+    let host = host.to_string();
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let result = (host.as_str(), port)
+            .to_socket_addrs()
+            .map(|addresses| addresses.collect::<Vec<_>>());
+        let _ = tx.send(result);
+        REALTIME_DNS_RESOLUTION_IN_FLIGHT.store(false, Ordering::Release);
+    });
+
+    match rx.recv_timeout(Duration::from_secs(REALTIME_CONNECT_TIMEOUT_SECS)) {
+        Ok(Ok(addresses)) if !addresses.is_empty() => Ok(addresses),
+        Ok(Ok(_)) => Err(anyhow::anyhow!("realtime host resolved to no addresses")),
+        Ok(Err(error)) => Err(anyhow::anyhow!("failed to resolve realtime host: {error}")),
+        Err(mpsc::RecvTimeoutError::Timeout) => Err(anyhow::anyhow!(
+            "realtime host resolution timed out after {REALTIME_CONNECT_TIMEOUT_SECS}s"
+        )),
+        Err(mpsc::RecvTimeoutError::Disconnected) => Err(anyhow::anyhow!(
+            "realtime host resolver stopped unexpectedly"
+        )),
+    }
+}
+
+fn connect_realtime(url: &str) -> Result<tungstenite::WebSocket<MaybeTlsStream<TcpStream>>> {
+    let parsed = Url::parse(url).context("invalid realtime websocket url")?;
+    let host = parsed
+        .host_str()
+        .context("realtime websocket url has no host")?;
+    let port = parsed
+        .port_or_known_default()
+        .context("realtime websocket url has no port")?;
+    let addresses = resolve_realtime_addresses(host, port)?;
+    let deadline = Instant::now() + Duration::from_secs(REALTIME_CONNECT_TIMEOUT_SECS);
+    let mut stream = None;
+    let mut last_error = None;
+
+    for address in addresses {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        match TcpStream::connect_timeout(&address, remaining) {
+            Ok(candidate) => {
+                stream = Some(candidate);
+                break;
+            }
+            Err(error) => last_error = Some(error),
+        }
+    }
+
+    let stream = stream.ok_or_else(|| {
+        anyhow::anyhow!(
+            "failed to connect to realtime host {host}:{port}: {}",
+            last_error
+                .map(|error| error.to_string())
+                .unwrap_or_else(|| "connection timeout".to_string())
+        )
+    })?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(REALTIME_CONNECT_TIMEOUT_SECS)))
+        .context("failed to set realtime connect read timeout")?;
+    stream
+        .set_write_timeout(Some(Duration::from_secs(REALTIME_CONNECT_TIMEOUT_SECS)))
+        .context("failed to set realtime connect write timeout")?;
+    let (socket, _) = client_tls(url, stream)
+        .map_err(|error| anyhow::anyhow!("realtime websocket handshake failed: {error:?}"))?;
+    Ok(socket)
 }
 
 fn run_realtime_loop(
@@ -662,9 +818,8 @@ fn run_realtime_loop(
 
     let mut backoff_seconds = 1u64;
     loop {
-        let connect_result = connect(ws_url.as_str());
-        let (mut socket, _) = match connect_result {
-            Ok(v) => v,
+        let mut socket = match connect_realtime(ws_url.as_str()) {
+            Ok(socket) => socket,
             Err(e) => {
                 eprintln!("bridge: realtime connect failed: {e}");
                 realtime_connected.store(false, Ordering::Relaxed);
@@ -743,7 +898,13 @@ fn run_realtime_loop(
                             Some(r) => r,
                             None => continue,
                         };
-                        handle_realtime_record(record, &writer, &realtime_connected, &emit_health);
+                        handle_realtime_record(
+                            record,
+                            &writer,
+                            &realtime_connected,
+                            &cfg,
+                            &emit_health,
+                        );
                     }
                 }
                 Err(e) => {
@@ -1009,6 +1170,33 @@ mod tests {
     use std::io::Read;
 
     #[test]
+    fn initial_identity_patch_keeps_only_canonical_identity_fields() {
+        let patch = initial_identity_patch(&json!({
+            "device_info": {
+                "id": "AA:BB:CC:DD:EE:FF",
+                "sn": "SN-1",
+                "name": "Board"
+            },
+            "volume": 50
+        }))
+        .expect("identity patch");
+
+        assert_eq!(
+            patch,
+            json!({
+                "device_info": {
+                    "id": "AA:BB:CC:DD:EE:FF",
+                    "sn": "SN-1"
+                }
+            })
+        );
+    }
+
+    #[test]
+    fn initial_identity_patch_is_absent_without_identity_fields() {
+        assert!(initial_identity_patch(&json!({"volume": 50})).is_none());
+    }
+    #[test]
     fn reset_confirmation_shape_is_detected() {
         let state = json!({
             "ip_address": "",
@@ -1056,20 +1244,51 @@ mod tests {
         });
         assert!(!should_filter_bridge_echo(
             SOURCE_SUPABASE_BRIDGE_INIT,
-            &state
+            &state,
+            "AA:BB:CC:DD:EE:FF",
+            Some("SN-1")
         ));
     }
 
     #[test]
-    fn bridge_echo_filter_drops_heartbeat_even_with_full_state() {
+    fn matching_identity_heartbeat_is_filtered() {
         let state = json!({
             "device_updated_at": "2026-06-05T08:40:58Z",
+            "device_info": {"id": "AA:BB:CC:DD:EE:FF", "sn": "SN-1"},
             "pages": [{"uuid": "p1"}],
             "games": [{"id": "chess", "status": "ready"}]
         });
         assert!(should_filter_bridge_echo(
             SOURCE_SUPABASE_BRIDGE_HEARTBEAT,
-            &state
+            &state,
+            "AA:BB:CC:DD:EE:FF",
+            Some("SN-1")
+        ));
+    }
+
+    #[test]
+    fn mismatched_identity_heartbeat_is_forwarded() {
+        let state = json!({
+            "device_info": {"id": "00:00:00:00:00:01", "sn": "STALE"}
+        });
+        assert!(!should_filter_bridge_echo(
+            SOURCE_SUPABASE_BRIDGE_HEARTBEAT,
+            &state,
+            "AA:BB:CC:DD:EE:FF",
+            Some("SN-1")
+        ));
+    }
+
+    #[test]
+    fn remote_serial_check_is_skipped_without_local_serial_source() {
+        let state = json!({
+            "device_info": {"id": "AA:BB:CC:DD:EE:FF", "sn": "STALE"}
+        });
+        assert!(should_filter_bridge_echo(
+            SOURCE_SUPABASE_BRIDGE_HEARTBEAT,
+            &state,
+            "AA:BB:CC:DD:EE:FF",
+            None
         ));
     }
 
@@ -1078,9 +1297,39 @@ mod tests {
         let state = json!({
             "games": [{"id": "chess", "status": "ready"}]
         });
-        assert!(!should_filter_bridge_echo(SOURCE_SUPABASE_BRIDGE, &state));
+        assert!(!should_filter_bridge_echo(
+            SOURCE_SUPABASE_BRIDGE,
+            &state,
+            "AA:BB:CC:DD:EE:FF",
+            Some("SN-1")
+        ));
     }
 
+    #[test]
+    fn matching_identity_bridge_echo_is_filtered() {
+        let state = json!({
+            "device_info": {"id": "AA:BB:CC:DD:EE:FF", "sn": "SN-1"}
+        });
+        assert!(should_filter_bridge_echo(
+            SOURCE_SUPABASE_BRIDGE,
+            &state,
+            "AA:BB:CC:DD:EE:FF",
+            Some("SN-1")
+        ));
+    }
+
+    #[test]
+    fn mismatched_identity_bridge_echo_is_forwarded() {
+        let state = json!({
+            "device_info": {"id": "00:00:00:00:00:01", "sn": "STALE"}
+        });
+        assert!(!should_filter_bridge_echo(
+            SOURCE_SUPABASE_BRIDGE,
+            &state,
+            "AA:BB:CC:DD:EE:FF",
+            Some("SN-1")
+        ));
+    }
     #[test]
     fn build_config_payload_includes_record_metadata() {
         let record = json!({
@@ -1109,6 +1358,7 @@ mod tests {
             url: "https://example.supabase.co".to_string(),
             key: "test-key".to_string(),
             device_id: "AA:BB:CC:DD:EE:FF".to_string(),
+            local_serial: None,
         };
 
         assert_eq!(
@@ -1128,15 +1378,21 @@ mod tests {
             "updated_at": "2026-07-02T00:00:00Z",
             "last_update_source": "mobile_app"
         });
+        let cfg = SupabaseConfig {
+            url: "http://127.0.0.1".to_string(),
+            key: "test-key".to_string(),
+            device_id: "AA:BB:CC:DD:EE:FF".to_string(),
+            local_serial: None,
+        };
 
-        handle_realtime_record(&record, &config_tx, &connected, &|_| {});
+        handle_realtime_record(&record, &config_tx, &connected, &cfg, &|_| {});
 
         assert!(config_rx.try_recv().is_err());
         assert!(!connected.load(Ordering::Relaxed));
     }
 
     #[test]
-    fn rpc_games_patch_posts_to_v2_merge_rpc_as_partial() {
+    fn rpc_games_patch_posts_to_v3_merge_rpc_as_partial() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
         let addr = listener.local_addr().expect("addr");
         let (tx, rx) = mpsc::channel();
@@ -1160,6 +1416,7 @@ mod tests {
             url: format!("http://127.0.0.1:{}", addr.port()),
             key: "test-key".to_string(),
             device_id: "AA:BB:CC:DD:EE:FF".to_string(),
+            local_serial: None,
         };
         let client = Client::builder()
             .timeout(Duration::from_secs(3))
@@ -1181,7 +1438,7 @@ mod tests {
         let first_line = request.lines().next().unwrap_or("");
         assert_eq!(
             first_line,
-            "POST /rest/v1/rpc/apply_remote_device_patch_v2 HTTP/1.1"
+            "POST /rest/v1/rpc/apply_remote_device_patch_v3 HTTP/1.1"
         );
         let body = request.split("\r\n\r\n").nth(1).expect("http body");
         let body: Value = serde_json::from_str(body).expect("json body");
@@ -1193,7 +1450,7 @@ mod tests {
     }
 
     #[test]
-    fn initial_state_existing_device_only_checks_row_existence() {
+    fn existing_remote_row_gets_identity_reconciliation_patch() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
         let addr = listener.local_addr().expect("addr");
         listener
@@ -1201,7 +1458,7 @@ mod tests {
             .expect("set listener nonblocking");
         let (tx, rx) = mpsc::channel();
         let server = thread::spawn(move || {
-            let deadline = Instant::now() + Duration::from_millis(300);
+            let deadline = Instant::now() + Duration::from_secs(3);
             while Instant::now() < deadline {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
@@ -1229,6 +1486,7 @@ mod tests {
             url: format!("http://127.0.0.1:{}", addr.port()),
             key: "test-key".to_string(),
             device_id: "AA:BB:CC:DD:EE:FF".to_string(),
+            local_serial: Some("SN-1".to_string()),
         };
         let client = Client::builder()
             .timeout(Duration::from_secs(3))
@@ -1240,17 +1498,109 @@ mod tests {
         apply_initial_state_with_retry(
             &client,
             &cfg,
-            json!({"time_zone": "", "firmware": {"version": "1.0.0", "update": false}}),
+            json!({
+                "device_info": {
+                    "id": "AA:BB:CC:DD:EE:FF",
+                    "sn": "SN-1",
+                    "name": "Board"
+                }
+            }),
             &rpc_lock,
             &probe_state,
             None,
         )
-        .expect("initial state should be skipped for existing row");
+        .expect("identity patch for existing row");
 
-        let request = rx.recv_timeout(Duration::from_secs(3)).expect("request");
+        let lookup = rx.recv_timeout(Duration::from_secs(3)).expect("lookup");
+        let patch = rx.recv_timeout(Duration::from_secs(3)).expect("patch");
         let _ = server.join();
-        assert!(request.starts_with("GET /rest/v1/remote_devices?"));
-        assert!(rx.try_recv().is_err());
+        assert!(lookup.starts_with("GET /rest/v1/remote_devices?"));
+        assert!(patch.starts_with("POST /rest/v1/rpc/apply_remote_device_patch_v3 "));
+        let body = patch.split("\r\n\r\n").nth(1).expect("http body");
+        let body: Value = serde_json::from_str(body).expect("json body");
+        assert_eq!(body.get("p_full"), Some(&json!(false)));
+        assert_eq!(
+            body.get("p_patch"),
+            Some(&json!({"device_info": {"id": "AA:BB:CC:DD:EE:FF", "sn": "SN-1"}}))
+        );
+        assert_eq!(
+            body.get("p_source"),
+            Some(&json!(SOURCE_SUPABASE_BRIDGE_INIT))
+        );
+    }
+
+    #[test]
+    fn existing_row_identity_patch_retries_after_transient_failure() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        listener
+            .set_nonblocking(true)
+            .expect("set listener nonblocking");
+        let (tx, rx) = mpsc::channel();
+        let server = thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut index = 0;
+            while index < 4 && Instant::now() < deadline {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let mut buf = [0u8; 8192];
+                        let n = stream.read(&mut buf).unwrap_or(0);
+                        let request = String::from_utf8_lossy(&buf[..n]).to_string();
+                        tx.send(request).expect("send request");
+                        let (status, status_text, body): (u16, &str, &[u8]) = if index == 1 {
+                            (500, "Internal Server Error", b"temporary")
+                        } else if index == 0 || index == 2 {
+                            (200, "OK", br#"[{"device_id":"AA:BB:CC:DD:EE:FF"}]"#)
+                        } else {
+                            (200, "OK", b"{}")
+                        };
+                        let response = format!(
+                            "HTTP/1.1 {status} {status_text}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = stream.write_all(response.as_bytes());
+                        let _ = stream.write_all(body);
+                        index += 1;
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let cfg = SupabaseConfig {
+            url: format!("http://127.0.0.1:{}", addr.port()),
+            key: "test-key".to_string(),
+            device_id: "AA:BB:CC:DD:EE:FF".to_string(),
+            local_serial: Some("SN-1".to_string()),
+        };
+        let client = Client::builder()
+            .timeout(Duration::from_secs(3))
+            .build()
+            .expect("client");
+        let rpc_lock = Arc::new(Mutex::new(()));
+        let probe_state = Arc::new(Mutex::new(ProbeState::default()));
+
+        apply_initial_state_with_retry(
+            &client,
+            &cfg,
+            json!({"device_info": {"id": "AA:BB:CC:DD:EE:FF", "sn": "SN-1"}}),
+            &rpc_lock,
+            &probe_state,
+            None,
+        )
+        .expect("identity patch retry");
+
+        let requests: Vec<String> = (0..4)
+            .map(|_| rx.recv_timeout(Duration::from_secs(5)).expect("request"))
+            .collect();
+        let _ = server.join();
+        assert!(requests[0].starts_with("GET /rest/v1/remote_devices?"));
+        assert!(requests[1].starts_with("POST /rest/v1/rpc/apply_remote_device_patch_v3 "));
+        assert!(requests[2].starts_with("GET /rest/v1/remote_devices?"));
+        assert!(requests[3].starts_with("POST /rest/v1/rpc/apply_remote_device_patch_v3 "));
     }
 
     #[test]
@@ -1289,6 +1639,7 @@ mod tests {
             url: "http://127.0.0.1:1".to_string(),
             key: "test-key".to_string(),
             device_id: "AA:BB:CC:DD:EE:FF".to_string(),
+            local_serial: None,
         };
         let client = Client::builder()
             .timeout(Duration::from_millis(50))
@@ -1327,6 +1678,7 @@ mod tests {
             url: format!("http://127.0.0.1:{}", addr.port()),
             key: "test-key".to_string(),
             device_id: "AA:BB:CC:DD:EE:FF".to_string(),
+            local_serial: None,
         };
         let client = Client::builder()
             .timeout(Duration::from_secs(3))
@@ -1378,6 +1730,7 @@ mod tests {
             url: format!("http://127.0.0.1:{}", addr.port()),
             key: "test-key".to_string(),
             device_id: "AA:BB:CC:DD:EE:FF".to_string(),
+            local_serial: None,
         };
         let client = Client::builder()
             .timeout(Duration::from_secs(3))
@@ -1421,6 +1774,7 @@ mod tests {
             url: "http://127.0.0.1:1".to_string(),
             key: "test-key".to_string(),
             device_id: "AA:BB:CC:DD:EE:FF".to_string(),
+            local_serial: None,
         };
         let client = Client::builder()
             .timeout(Duration::from_millis(200))

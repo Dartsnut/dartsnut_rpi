@@ -47,6 +47,27 @@ def test_write_json_conf_json_invokes_set_pages_on_service(tmp_path, monkeypatch
     assert svc_calls[0][0] == [{"uuid": "x", "widgets": []}]
 
 
+def test_write_json_refuses_device_and_boot_serial_authorities(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    os.makedirs("apps", exist_ok=True)
+    device_path = tmp_path / "device.json"
+    serial_path = tmp_path / "serial.txt"
+    device_path.write_text(json.dumps({"id": "AA:BB:CC:DD:EE:FF"}), encoding="utf-8")
+    serial_path.write_text("BOOT-SN\n", encoding="utf-8")
+    monkeypatch.setattr(json_operations.device_json_identity, "BOOT_SERIAL_FILE", str(serial_path))
+    payload = __import__("base64").b64encode(b'{"id":"00:00:00:00:00:01"}').decode(
+        "utf-8"
+    )
+
+    device_before = device_path.read_bytes()
+    serial_before = serial_path.read_bytes()
+    for path in ("../device.json", "../serial.txt"):
+        result = json_operations.write_json_file(path, payload)
+        assert result.get("error_code") == "1003"
+
+    assert device_path.read_bytes() == device_before
+    assert serial_path.read_bytes() == serial_before
+
 def test_get_device_info_includes_cached_pixeldarts_hardware_version(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     (tmp_path / "device.json").write_text(json.dumps({"model": "PixelDart"}), encoding="utf-8")

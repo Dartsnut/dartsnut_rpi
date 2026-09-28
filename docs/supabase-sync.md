@@ -107,8 +107,9 @@ Legacy kinds `config` / `config_initial` are still accepted on the Python side f
 
 - The Rust bridge subscribes to Supabase Realtime (`postgres_changes`) on `public.remote_devices`.
 - Subscription is filtered to this device only: `device_id=eq.<BLE_MAC_UPPER>`.
-- Inbound rows where `last_update_source = 'supabase_bridge_heartbeat'` are always ignored. Other `supabase_bridge` rows are ignored unless they carry games or reset-confirmation state (Python reducer also dedupes bridge snapshots).
+- Heartbeat and other `supabase_bridge` snapshots are ignored when local identity matches; snapshots with missing or mismatched identity are forwarded for reconciliation. Bridge game and reset-confirmation snapshots retain their existing handling.
 - Bridge auto-reconnects with backoff and emits `bridge_health` state over the Unix socket.
+- WebSocket connection setup has bounded TCP/TLS timeouts and exponential reconnect backoff, so transient DNS or network failures do not block recovery indefinitely.
 
 ### REST health and idle `device_updated_at` heartbeat
 
@@ -136,6 +137,7 @@ Legacy kinds `config` / `config_initial` are still accepted on the Python side f
 - App-issued commands should set `command`, a unique `command_token`, and `last_update_source`.
 - The watchdog fetches the current command row after each Realtime reconnect before waiting for events, so commands written while the device was offline run after the device comes back online.
 - Before executing a command, the watchdog claims it with `running_command_token = command_token` and `started_at`. Claimed commands are not rerun after watchdog reboot or crash; if no local process owns the claim, the watchdog clears it with status `130`.
+- If a newer command replaced a stale claim while the watchdog was down, stale cleanup records status `130` without clearing the newer command; the newer command is then claimed and run.
 - Legacy rows without `command_token` use the pre-claim `updated_at` value as a fallback token; the watchdog writes that fallback into `command_token` during claim.
 - Shell execution has no watchdog timeout. Setting `stop_requested_at` later than `started_at` stops the current process group and records status `130`.
 - A newer command with a different token stops the running process group, records the stopped command log, then claims and runs the new command.
@@ -143,8 +145,11 @@ Legacy kinds `config` / `config_initial` are still accepted on the Python side f
 
 ## Device ID behavior
 
-- Supabase bridge resolves `device_id` from BLE adapter MAC in Rust.
+- Rust resolves `device_id` from the local BLE adapter MAC. If no adapter address is available, deployments must set `DARTSNUT_SUPABASE_DEVICE_ID` explicitly.
 - Stored and published in uppercase with `:` separators (for example `AA:BB:CC:DD:EE:FF`).
+- Python reconciles `state.device_info.id` and local `device.json.id` to the live BLE MAC when the adapter is available.
+- The remote serial field is stored as `state.device_info.sn`; when `/boot/serial.txt` exists, Python reconciles it with `device.json.serial` and `state.device_info.sn`.
+- If `/boot/serial.txt` is absent or empty, serial reconciliation is skipped and the file is read-only; no sync path writes it.
 
 ## Bluetooth state contract
 

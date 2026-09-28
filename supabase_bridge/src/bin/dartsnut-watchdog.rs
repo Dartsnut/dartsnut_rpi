@@ -8,15 +8,17 @@ use serde_json::{json, Value};
 use std::env;
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read, Write};
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tar::Builder;
 use tungstenite::stream::MaybeTlsStream;
-use tungstenite::{connect, Message};
+use tungstenite::{client_tls, Message};
 use url::Url;
 
 const EMBEDDED_SUPABASE_URL: Option<&str> = option_env!("DARTSNUT_EMBEDDED_SUPABASE_URL");
@@ -24,6 +26,8 @@ const EMBEDDED_SUPABASE_KEY: Option<&str> = option_env!("DARTSNUT_EMBEDDED_SUPAB
 const DEFAULT_UPLOAD_URL: &str = "https://api.dartsnut.com/v1/mobile/device-log/upload";
 const DEFAULT_LOG_DIR: &str = "logs/supabase_watchdog";
 const STOPPED_STATUS_CODE: i32 = 130;
+const REALTIME_CONNECT_TIMEOUT_SECS: u64 = 10;
+static REALTIME_DNS_RESOLUTION_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Debug)]
 struct SupabaseConfig {
@@ -221,6 +225,18 @@ fn watchdog_row_url(cfg: &SupabaseConfig) -> Result<Url> {
         .append_pair("device_id", &format!("eq.{}", cfg.device_id));
     Ok(url)
 }
+fn watchdog_running_row_url(cfg: &SupabaseConfig, command_token: &str) -> Result<Url> {
+    let mut url = watchdog_row_url(cfg)?;
+    url.query_pairs_mut()
+        .append_pair("running_command_token", &format!("eq.{command_token}"));
+    Ok(url)
+}
+fn watchdog_completion_row_url(cfg: &SupabaseConfig, command_token: &str) -> Result<Url> {
+    let mut url = watchdog_running_row_url(cfg, command_token)?;
+    url.query_pairs_mut()
+        .append_pair("command_token", &format!("eq.{command_token}"));
+    Ok(url)
+}
 
 fn watchdog_claim_patch(device_id: &str, command_token: &str, started_at: &str) -> Value {
     json!({
@@ -241,11 +257,31 @@ fn watchdog_completion_patch(
     json!({
         "command": "",
         "running_command_token": "",
+        "started_at": Value::Null,
         "stop_requested_at": Value::Null,
         "status_code": status_code,
         "log_filename": log_filename,
         "last_update_source": watchdog_source(device_id),
     })
+}
+fn watchdog_abandoned_claim_patch(
+    device_id: &str,
+    status_code: i32,
+    log_filename: &str,
+    clear_command: bool,
+) -> Value {
+    let mut patch = json!({
+        "running_command_token": "",
+        "started_at": Value::Null,
+        "stop_requested_at": Value::Null,
+        "status_code": status_code,
+        "log_filename": log_filename,
+        "last_update_source": watchdog_source(device_id),
+    });
+    if clear_command {
+        patch["command"] = Value::String(String::new());
+    }
+    patch
 }
 
 fn update_watchdog_claim(
@@ -302,7 +338,7 @@ fn update_watchdog_completion_guarded(
         return Ok(());
     }
     client
-        .patch(watchdog_row_url(cfg)?)
+        .patch(watchdog_completion_row_url(cfg, &task.command_token)?)
         .header("apikey", &cfg.key)
         .header("Authorization", format!("Bearer {}", cfg.key))
         .header("Content-Type", "application/json")
@@ -312,6 +348,42 @@ fn update_watchdog_completion_guarded(
             &task.command_token,
             status_code,
             log_filename,
+        ))
+        .send()?
+        .error_for_status()?;
+    Ok(())
+}
+fn update_watchdog_abandoned_claim(
+    client: &Client,
+    cfg: &SupabaseConfig,
+    task: &WatchdogTask,
+    status_code: i32,
+    log_filename: &str,
+    clear_command: bool,
+) -> Result<()> {
+    let Some(record) = fetch_current_watchdog_record(client, cfg)? else {
+        return Ok(());
+    };
+    let running_token = record_text(&record, "running_command_token");
+    if running_token != task.command_token {
+        return Ok(());
+    }
+    let patch_url = if clear_command {
+        watchdog_completion_row_url(cfg, &task.command_token)?
+    } else {
+        watchdog_running_row_url(cfg, &task.command_token)?
+    };
+    client
+        .patch(patch_url)
+        .header("apikey", &cfg.key)
+        .header("Authorization", format!("Bearer {}", cfg.key))
+        .header("Content-Type", "application/json")
+        .header("Prefer", "return=minimal")
+        .json(&watchdog_abandoned_claim_patch(
+            &cfg.device_id,
+            status_code,
+            log_filename,
+            clear_command,
         ))
         .send()?
         .error_for_status()?;
@@ -362,6 +434,19 @@ fn record_text<'a>(record: &'a Value, key: &str) -> &'a str {
         .unwrap_or("")
         .trim()
 }
+fn command_token_from_record(record: &Value) -> &str {
+    let explicit_token = record_text(record, "command_token");
+    if !explicit_token.is_empty() {
+        explicit_token
+    } else {
+        let updated_at = record_text(record, "updated_at");
+        if !updated_at.is_empty() {
+            updated_at
+        } else {
+            record_text(record, "command")
+        }
+    }
+}
 
 fn build_watchdog_task(record: &Value) -> Option<WatchdogTask> {
     let command = record_text(record, "command");
@@ -369,15 +454,7 @@ fn build_watchdog_task(record: &Value) -> Option<WatchdogTask> {
         return None;
     }
     let device_id = record_text(record, "device_id").to_string();
-    let explicit_token = record_text(record, "command_token");
-    let updated_at = record_text(record, "updated_at");
-    let command_token = if !explicit_token.is_empty() {
-        explicit_token
-    } else if !updated_at.is_empty() {
-        updated_at
-    } else {
-        command
-    };
+    let command_token = command_token_from_record(record);
     if record_text(record, "running_command_token") == command_token {
         return None;
     }
@@ -634,7 +711,12 @@ fn finish_task(client: &Client, cfg: &WorkerConfig, running: RunningTask, result
     }
 }
 
-fn clear_abandoned_claim(client: &Client, cfg: &WorkerConfig, task: WatchdogTask) {
+fn clear_abandoned_claim(
+    client: &Client,
+    cfg: &WorkerConfig,
+    task: &WatchdogTask,
+    clear_command: bool,
+) {
     let now = utc_now_iso();
     let result = WatchdogResult {
         command: task.command.clone(),
@@ -646,13 +728,17 @@ fn clear_abandoned_claim(client: &Client, cfg: &WorkerConfig, task: WatchdogTask
         started_at: now.clone(),
         finished_at: now,
     };
-    let running = RunningTask {
+    let log_filename = upload_result_log(client, cfg, task, &result);
+    if let Err(e) = update_watchdog_abandoned_claim(
+        client,
+        &cfg.supabase,
         task,
-        started_at: result.started_at.clone(),
-        stop_tx: mpsc::channel().0,
-        result_rx: mpsc::channel().1,
-    };
-    finish_task(client, cfg, running, result);
+        result.status_code,
+        &log_filename,
+        clear_command,
+    ) {
+        eprintln!("watchdog: abandoned claim cleanup failed: {e}");
+    }
 }
 
 fn process_worker_message(
@@ -666,7 +752,13 @@ fn process_worker_message(
     let source = record_text(&record, "last_update_source");
     if running.is_none() && pending.is_none() {
         if let Some(task) = build_claimed_watchdog_task(&record) {
-            clear_abandoned_claim(client, cfg, task);
+            let has_newer_command = command_token_from_record(&record) != task.command_token;
+            clear_abandoned_claim(client, cfg, &task, !has_newer_command);
+            if has_newer_command {
+                if let Some(next_task) = build_watchdog_task(&record) {
+                    *running = start_task(client, cfg, next_task);
+                }
+            }
             return;
         }
     }
@@ -856,6 +948,81 @@ fn upload_archive(
     parse_upload_file_url(&text)
 }
 
+fn resolve_realtime_addresses(host: &str, port: u16) -> Result<Vec<SocketAddr>> {
+    if REALTIME_DNS_RESOLUTION_IN_FLIGHT.swap(true, Ordering::AcqRel) {
+        return Err(anyhow::anyhow!(
+            "realtime host resolution already in progress"
+        ));
+    }
+    let host = host.to_string();
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let result = (host.as_str(), port)
+            .to_socket_addrs()
+            .map(|addresses| addresses.collect::<Vec<_>>());
+        let _ = tx.send(result);
+        REALTIME_DNS_RESOLUTION_IN_FLIGHT.store(false, Ordering::Release);
+    });
+
+    match rx.recv_timeout(Duration::from_secs(REALTIME_CONNECT_TIMEOUT_SECS)) {
+        Ok(Ok(addresses)) if !addresses.is_empty() => Ok(addresses),
+        Ok(Ok(_)) => Err(anyhow::anyhow!("realtime host resolved to no addresses")),
+        Ok(Err(error)) => Err(anyhow::anyhow!("failed to resolve realtime host: {error}")),
+        Err(mpsc::RecvTimeoutError::Timeout) => Err(anyhow::anyhow!(
+            "realtime host resolution timed out after {REALTIME_CONNECT_TIMEOUT_SECS}s"
+        )),
+        Err(mpsc::RecvTimeoutError::Disconnected) => Err(anyhow::anyhow!(
+            "realtime host resolver stopped unexpectedly"
+        )),
+    }
+}
+
+fn connect_realtime(url: &str) -> Result<tungstenite::WebSocket<MaybeTlsStream<TcpStream>>> {
+    let parsed = Url::parse(url).context("invalid realtime websocket url")?;
+    let host = parsed
+        .host_str()
+        .context("realtime websocket url has no host")?;
+    let port = parsed
+        .port_or_known_default()
+        .context("realtime websocket url has no port")?;
+    let addresses = resolve_realtime_addresses(host, port)?;
+    let deadline = Instant::now() + Duration::from_secs(REALTIME_CONNECT_TIMEOUT_SECS);
+    let mut stream = None;
+    let mut last_error = None;
+
+    for address in addresses {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        match TcpStream::connect_timeout(&address, remaining) {
+            Ok(candidate) => {
+                stream = Some(candidate);
+                break;
+            }
+            Err(error) => last_error = Some(error),
+        }
+    }
+
+    let stream = stream.ok_or_else(|| {
+        anyhow::anyhow!(
+            "failed to connect to realtime host {host}:{port}: {}",
+            last_error
+                .map(|error| error.to_string())
+                .unwrap_or_else(|| "connection timeout".to_string())
+        )
+    })?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(REALTIME_CONNECT_TIMEOUT_SECS)))
+        .context("failed to set realtime connect read timeout")?;
+    stream
+        .set_write_timeout(Some(Duration::from_secs(REALTIME_CONNECT_TIMEOUT_SECS)))
+        .context("failed to set realtime connect write timeout")?;
+    let (socket, _) = client_tls(url, stream)
+        .map_err(|error| anyhow::anyhow!("realtime websocket handshake failed: {error:?}"))?;
+    Ok(socket)
+}
+
 fn run_realtime_loop(worker_cfg: WorkerConfig) -> Result<()> {
     let client = Client::builder()
         .timeout(Duration::from_secs(30))
@@ -869,8 +1036,8 @@ fn run_realtime_loop(worker_cfg: WorkerConfig) -> Result<()> {
     thread::spawn(move || run_task_worker(worker_rx, worker_client, worker_loop_cfg));
     let mut backoff_seconds = 1u64;
     loop {
-        let (mut socket, _) = match connect(ws_url.as_str()) {
-            Ok(v) => v,
+        let mut socket = match connect_realtime(ws_url.as_str()) {
+            Ok(socket) => socket,
             Err(e) => {
                 eprintln!("watchdog: realtime connect failed: {e}");
                 thread::sleep(Duration::from_secs(backoff_seconds));
@@ -1000,6 +1167,15 @@ mod tests {
     }
 
     #[test]
+    fn watchdog_completion_url_requires_command_and_running_tokens() {
+        let url = watchdog_completion_row_url(&cfg(), "cmd-token-1").expect("url");
+        assert_eq!(
+            url.as_str(),
+            "https://example.supabase.co/rest/v1/remote_device_commands?device_id=eq.AA%3ABB%3ACC%3ADD%3AEE%3AFF&running_command_token=eq.cmd-token-1&command_token=eq.cmd-token-1"
+        );
+    }
+
+    #[test]
     fn watchdog_source_loopback_is_filtered() {
         assert!(should_filter_watchdog_echo(
             "dartsnut_watchdog:AA:BB:CC:DD:EE:FF",
@@ -1024,12 +1200,44 @@ mod tests {
             json!({
                 "command": "",
                 "running_command_token": "",
+                "started_at": Value::Null,
                 "stop_requested_at": Value::Null,
                 "status_code": 0,
                 "log_filename": "https://oss.example.com/device.log.gz",
                 "last_update_source": "dartsnut_watchdog:AA:BB:CC:DD:EE:FF"
             })
         );
+    }
+    #[test]
+    fn abandoned_claim_patch_preserves_newer_command() {
+        let patch = watchdog_abandoned_claim_patch(
+            "AA:BB:CC:DD:EE:FF",
+            STOPPED_STATUS_CODE,
+            "old-command.tar.gz",
+            false,
+        );
+        assert_eq!(
+            patch,
+            json!({
+                "running_command_token": "",
+                "started_at": Value::Null,
+                "stop_requested_at": Value::Null,
+                "status_code": STOPPED_STATUS_CODE,
+                "log_filename": "old-command.tar.gz",
+                "last_update_source": "dartsnut_watchdog:AA:BB:CC:DD:EE:FF"
+            })
+        );
+        assert!(patch.get("command").is_none());
+    }
+    #[test]
+    fn abandoned_claim_patch_clears_command_without_newer_command() {
+        let patch = watchdog_abandoned_claim_patch(
+            "AA:BB:CC:DD:EE:FF",
+            STOPPED_STATUS_CODE,
+            "old-command.tar.gz",
+            true,
+        );
+        assert_eq!(patch.get("command"), Some(&json!("")));
     }
 
     #[test]
