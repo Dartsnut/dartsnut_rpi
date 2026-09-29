@@ -4,10 +4,26 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from runtime.sync.engine import SyncEngine
 from runtime.sync.game_ready import resolve_authoritative_ready_ids
 from runtime.sync.outbox import SyncOutbox
 from runtime.sync.reducer import SyncReducer
 from runtime.sync.tokenizer import tokenize_snapshot
+
+
+def test_sync_engine_rejects_malformed_games_payload_before_apply():
+    applied = []
+    remembered = []
+    engine = SyncEngine(
+        on_apply_config=applied.append,
+        merge_on_first_connect=lambda payload: payload,
+        normalize_config=lambda payload: payload,
+        remember_remote_game_ids=remembered.append,
+    )
+
+    assert engine.ingest_remote_row({"games": None}) is False
+    assert applied == []
+    assert remembered == []
 
 
 def test_resolve_authoritative_ready_holds_when_all_playing():

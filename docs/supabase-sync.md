@@ -88,7 +88,7 @@ SUPABASE_KEY="<supabase-key>" ./dev_scripts/run_local_supabase_e2e.sh
 
 - **Rust bridge** (`supabase_bridge/`): credentialed transport only — Realtime subscribe, REST RPC forward, reconnect/health, Unix socket framing. Sends inbound `remote_row` snapshots and returns `ack` / `error` for outbound `rpc_patch` / `initial_state` / `device_state`.
 - **Python sync engine** (`runtime/sync/`): tokenizes raw rows into semantic events, reduces them with timestamp/dedupe caches, applies firmware config, and queues outbound patches through a retry **outbox** when the socket is down.
-- **Stored JSON schema** in `remote_devices.state` is unchanged. Older firmware keeps using the legacy `apply_remote_device_patch` RPC with shallow merge semantics. New firmware uses `apply_remote_device_patch_v2`, which merges partial `games` arrays **by `id`** (see migration `20260603120000_merge_games_array_by_id.sql`) so single-game status patches cannot wipe the full games list during network failures.
+- **Stored JSON schema** in `remote_devices.state` is unchanged. Older firmware keeps using the legacy `apply_remote_device_patch` RPC with shallow merge semantics. New firmware uses the versioned `apply_remote_device_patch_v2`/`v3` RPCs, which merge partial `games` arrays **by `id`** (see migration `20260603120000_merge_games_array_by_id.sql`) so single-game status patches cannot wipe the full games list during network failures. The reserved `status: "removed"` patch deletes only that game (see `20260928120000_remove_backend_missing_games.sql`).
 - **Game menu resilience**: transient snapshots where all games are `playing`/`downloading` no longer clear the on-device ready set; authoritative empty lists still apply.
 
 ### Unix socket message kinds

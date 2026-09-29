@@ -4,8 +4,11 @@ import json
 from pathlib import Path
 
 import pytest
-
-from game_lifecycle import load_menu_game_list, refresh_menu_game_list_if_requested
+from game_lifecycle import (
+    GameRemovedError,
+    load_menu_game_list,
+    refresh_menu_game_list_if_requested,
+)
 from runtime.remote_device_config import (
     RemoteConfigRuntimeState,
     RemoteDeviceConfigApplier,
@@ -116,6 +119,61 @@ def test_remote_config_game_install_requests_download_then_ready(remote_config_h
 
     assert events["ensure_download_calls"] == [("g-install", "1.2.3")]
     assert events["status_updates"] == [("g-install", "ready")]
+
+
+@pytest.mark.integration
+def test_remote_config_removed_game_error_publishes_single_game_removal(
+    remote_config_harness,
+):
+    runtime = remote_config_harness["runtime"]
+    runtime.startup_firmware_version = None
+    runtime.startup_settlement_completed = True
+    runtime.awaiting_games_ready_confirmation = False
+    apply = remote_config_harness["apply"]
+    events = remote_config_harness["events"]
+    events["download_auto_complete"] = False
+
+    apply(
+        {
+            "games": [{"id": "g-removed", "status": "downloading", "version": "1.0.0"}],
+            "device_updated_at": "2026-03-30T00:00:01",
+        }
+    )
+    _, on_failure = events["download_callbacks"]["g-removed"]
+    on_failure("g-removed", GameRemovedError("g-removed", "1001"))
+
+    assert events["published"] == [
+        {"games": [{"id": "g-removed", "status": "removed"}]}
+    ]
+    assert events["status_updates"] == []
+    assert runtime.remote_downloading_game_ids == set()
+
+
+@pytest.mark.integration
+def test_remote_config_other_download_error_keeps_game_configured(
+    remote_config_harness,
+):
+    runtime = remote_config_harness["runtime"]
+    runtime.startup_firmware_version = None
+    runtime.startup_settlement_completed = True
+    runtime.awaiting_games_ready_confirmation = False
+    apply = remote_config_harness["apply"]
+    events = remote_config_harness["events"]
+    events["download_auto_complete"] = False
+
+    apply(
+        {
+            "games": [{"id": "g-transient", "status": "downloading", "version": "1.0.0"}],
+            "device_updated_at": "2026-03-30T00:00:01",
+        }
+    )
+    _, on_failure = events["download_callbacks"]["g-transient"]
+    on_failure("g-transient", "Download failed")
+
+    assert events["published"] == []
+    assert events["status_updates"] == [("g-transient", "error")]
+    assert runtime.remote_downloading_game_ids == set()
+
 
 
 @pytest.mark.integration

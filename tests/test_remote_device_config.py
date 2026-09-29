@@ -1269,6 +1269,41 @@ def test_apply_empty_games_deletes_all_local_game_folders(monkeypatch, tmp_path)
     assert not second_dir.exists()
 
 
+def test_apply_malformed_games_snapshot_does_not_delete_local_games(
+    monkeypatch, tmp_path
+):
+    monkeypatch.chdir(tmp_path)
+    first_dir = _write_local_game(tmp_path, "first")
+    second_dir = _write_local_game(tmp_path, "second")
+    game_ctx = _game_ctx()
+    deps = RemoteDeviceConfigDependencies(
+        app_ctx=game_ctx,
+        get_machine_state_service=lambda: MagicMock(),
+        bluetooth_scan_controller=MagicMock(),
+        publish_partial_state=lambda _p: None,
+        request_set_game_status=lambda *_a: None,
+        set_time_zone=lambda _v: None,
+        term_game_process=lambda _g: None,
+        ensure_game_downloaded=lambda _gid, _ver: True,
+        cancel_game_download=lambda _gid: None,
+        local_game_version_matches=lambda *_a: False,
+        perform_update=lambda: {},
+        get_version=lambda: {},
+        is_reset_in_progress=lambda: False,
+        on_reset_confirmed=lambda: None,
+        remove_local_game_folder=gl.remove_local_game_folder,
+    )
+    rt = RemoteConfigRuntimeState()
+    rt.startup_settlement_completed = True
+    rt.awaiting_games_ready_confirmation = False
+    applier = RemoteDeviceConfigApplier(deps, rt)
+
+    applier.apply({"games": None})
+
+    assert first_dir.exists()
+    assert second_dir.exists()
+
+
 def test_apply_removed_running_game_terminates_and_deletes_folder(
     monkeypatch, tmp_path
 ):
