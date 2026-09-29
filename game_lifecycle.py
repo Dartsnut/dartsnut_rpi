@@ -40,6 +40,7 @@ _log = logging.getLogger(__name__)
 
 
 _REMOVED_GAME_RESPONSE_CODE = "1001"
+_GAME_REMOVAL_RESPONSE_REASONS = ("private", "removed")
 
 
 class GameRemovedError(RuntimeError):
@@ -53,11 +54,13 @@ class GameRemovedError(RuntimeError):
 
 
 def _is_removed_game_response(payload: object) -> bool:
-    """Return True for the API payload used when a game has been removed."""
+    """Return True for API payloads that require removing the game."""
     return (
         isinstance(payload, dict)
         and str(payload.get("code") or "") == _REMOVED_GAME_RESPONSE_CODE
         and payload.get("data") is None
+        and str(payload.get("reason") or "").strip().lower()
+        in _GAME_REMOVAL_RESPONSE_REASONS
     )
 
 
@@ -465,7 +468,8 @@ def ensure_game_downloaded(gameid: str, remote_version: str = "") -> bool:
             except (AttributeError, TypeError, ValueError):
                 response_payload = None
         # Without a token the API returns the same empty payload for every ID;
-        # only authenticated empty responses identify a backend-removed game.
+        # only authenticated empty responses explicitly reasoned as removable
+        # identify a backend-removed game.
         if api_headers.get("Token") and _is_removed_game_response(response_payload):
             raise GameRemovedError(gameid, response_payload.get("code"))
         if response is not None and response.status_code == 200:

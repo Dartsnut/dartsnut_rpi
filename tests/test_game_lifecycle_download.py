@@ -255,7 +255,7 @@ def test_ensure_game_downloaded_raises_for_removed_backend_game(monkeypatch):
 
         @staticmethod
         def json():
-            return {"code": 1001, "data": None, "msg": "Request succeeded"}
+            return {"code": 1001, "data": None, "reason": "removed"}
 
     monkeypatch.setattr("game_lifecycle.build_api_headers", lambda: {"Token": "valid"})
     monkeypatch.setattr("game_lifecycle.os.path.isdir", lambda _path: False)
@@ -268,18 +268,68 @@ def test_ensure_game_downloaded_raises_for_removed_backend_game(monkeypatch):
     assert exc_info.value.response_code == "1001"
 
 
-def test_ensure_game_downloaded_keeps_other_empty_responses_as_failure(monkeypatch):
+def test_ensure_game_downloaded_raises_for_private_backend_game(monkeypatch):
     class _Resp:
         status_code = 200
 
         @staticmethod
         def json():
-            return {"code": 2001, "data": None}
+            return {"code": 1001, "data": None, "reason": "private"}
 
     monkeypatch.setattr("game_lifecycle.os.path.isdir", lambda _path: False)
+    monkeypatch.setattr("game_lifecycle.build_api_headers", lambda: {"Token": "valid"})
+    monkeypatch.setattr("game_lifecycle.requests.get", lambda *_a, **_k: _Resp())
+
+    with pytest.raises(game_lifecycle.GameRemovedError) as exc_info:
+        ensure_game_downloaded("chess")
+
+    assert exc_info.value.game_id == "chess"
+    assert exc_info.value.response_code == "1001"
+
+
+def test_ensure_game_downloaded_keeps_empty_response_without_reason_as_failure(monkeypatch):
+    class _Resp:
+        status_code = 200
+
+        @staticmethod
+        def json():
+            return {"code": 1001, "data": None}
+
+    monkeypatch.setattr("game_lifecycle.os.path.isdir", lambda _path: False)
+    monkeypatch.setattr("game_lifecycle.build_api_headers", lambda: {"Token": "valid"})
     monkeypatch.setattr("game_lifecycle.requests.get", lambda *_a, **_k: _Resp())
 
     assert ensure_game_downloaded("chess") is False
+
+
+def test_ensure_game_downloaded_does_not_remove_downloadable_response(monkeypatch):
+    state = {"exists": False}
+
+    class _Resp:
+        status_code = 200
+
+        @staticmethod
+        def json():
+            return {
+                "code": 1001,
+                "data": {
+                    "game_download_url": "https://example.com/chess.zip",
+                    "game_download_md5": "abc123",
+                },
+                "reason": "removed",
+            }
+
+    monkeypatch.setattr(
+        "game_lifecycle.os.path.isdir", lambda _path: state["exists"]
+    )
+    monkeypatch.setattr("game_lifecycle.build_api_headers", lambda: {"Token": "valid"})
+    monkeypatch.setattr("game_lifecycle.requests.get", lambda *_a, **_k: _Resp())
+    monkeypatch.setattr(
+        "game_lifecycle._download_game_file",
+        lambda *_args, **_kwargs: state.__setitem__("exists", True) or True,
+    )
+
+    assert ensure_game_downloaded("chess") is True
 
 
 def test_ensure_game_downloaded_does_not_remove_without_authentication(monkeypatch):
