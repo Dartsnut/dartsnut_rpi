@@ -10,7 +10,7 @@ import os
 import subprocess
 import threading
 import time
-import urllib.request
+from network_utils import is_internet_reachable
 
 # Optional legacy startup path: Python can still start matrix service explicitly.
 # Default is disabled so matrix ownership/timing lives in systemd boot sequence.
@@ -751,14 +751,7 @@ def check_connection_loop():
             _app_ctx.wifi_connected = wifi_check.returncode == 0
             if _app_ctx.wifi_connected:
                 # Prefer HTTP over ping: many networks block or rate-limit ICMP
-                try:
-                    urllib.request.urlopen(
-                        "https://api.github.com",
-                        timeout=5,
-                    )
-                    _app_ctx.internet_connected = True
-                except Exception:
-                    _app_ctx.internet_connected = False
+                _app_ctx.internet_connected = is_internet_reachable()
             else:
                 _app_ctx.internet_connected = False
 

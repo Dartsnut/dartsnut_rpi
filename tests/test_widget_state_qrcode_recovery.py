@@ -14,7 +14,6 @@ class _Display:
 class _Assets:
     lock_widget_icon = None
     wifi_disconnect_icon = None
-    internet_disconnect_icon = None
 
 
 class _Ctx:
