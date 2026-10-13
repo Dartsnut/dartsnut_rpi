@@ -853,3 +853,24 @@ def test_restart_supabase_sync_recycles_stale_bridge(monkeypatch):
 
     # Stale bridge must be torn down and relaunched even though it reports connected.
     assert calls == ["stop", "ensure"]
+
+
+def test_ensure_supabase_sync_running_keeps_engine_with_live_bridge():
+    """A live bridge must keep the engine that owns its outbox.
+
+    Replacing _sync_engine while a bridge is already running leaves the global
+    pointing at an engine with no outbox; publish_partial() then drops every
+    patch silently, so device state stops reaching the remote row.
+    """
+    sentinel = object()
+    with ssb._bridge_lock:
+        ssb._bridge_proc = _FakeProc(alive=True)
+        previous_engine = ssb._sync_engine
+        ssb._sync_engine = sentinel
+    try:
+        ssb.ensure_supabase_sync_running({}, lambda: None, lambda _cfg: None)
+        assert ssb._sync_engine is sentinel
+    finally:
+        with ssb._bridge_lock:
+            ssb._bridge_proc = None
+            ssb._sync_engine = previous_engine

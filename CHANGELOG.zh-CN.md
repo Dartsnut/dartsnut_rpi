@@ -9,6 +9,7 @@
 
 ### 修复
 - 修复：按 BLE MAC 与 `/boot/serial.txt` 同步本地和远程设备身份，且不写入启动序列号文件
+- 修复：桥接进程已在运行时保留持有 outbox 的同步引擎，避免设备状态上报（含新增的 `state.rssi`）被静默丢弃
 
 ### 新增
 - 功能：在远程设备信息中随 `ssid`/`ip_address` 一同上报当前 Wi-Fi 信号强度 `state.rssi`（单位 dBm）
