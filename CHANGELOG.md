@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - fix: reconcile local and remote device identity with the BLE MAC and `/boot/serial.txt` without writing the boot serial file
 - fix: remove games from remote configuration when the download API reports backend code `1001` with no game data
+- fix: stop leaking D-Bus signal receivers on every BLE MAC lookup, which made the device progressively laggier with uptime
 - fix: keep the sync engine that owns the outbox when a bridge is already running, so device state publishes (including the new `state.rssi`) are no longer dropped silently
 
 ### Added
