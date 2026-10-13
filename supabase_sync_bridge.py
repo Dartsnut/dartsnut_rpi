@@ -61,6 +61,7 @@ _published_game_status_lock = threading.Lock()
 _FIRMWARE_WRITABLE_TOP_LEVEL = frozenset(
     {
         "ssid",
+        "rssi",
         "ip_address",
         "device_updated_at",
         "pages",
