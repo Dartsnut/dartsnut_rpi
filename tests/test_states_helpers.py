@@ -149,7 +149,7 @@ def test_settings_wifi_icon_color_uses_rssi_when_bridge_inactive(monkeypatch):
             return False
 
     monkeypatch.setattr(ssettings, "get_remote_sync", lambda: _Sync())
-    monkeypatch.setattr(ssettings, "_get_wifi_rssi_cached", lambda: -70)
+    monkeypatch.setattr(ssettings.machine_api, "get_wifi_rssi_cached", lambda: -70)
     assert ssettings._settings_wifi_icon_color(ctx) == (255, 0, 0)
 
 

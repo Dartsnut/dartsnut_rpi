@@ -121,6 +121,15 @@ Legacy kinds `config` / `config_initial` are still accepted on the Python side f
 - All v2 patch RPCs (socket thread and idle probe) share one mutex so concurrent writes cannot race.
 - Read-only `remote_devices` GET (row existence during initial connect) does not update latency.
 
+### Associated Wi-Fi RSSI
+
+- `remote_devices.state.rssi` is the associated Wi-Fi signal strength in **dBm**, as a **string** (e.g. `"-56"`), matching the `get_wifi_rssi` websocket action's payload. It is not the nmcli 0-100 `SIGNAL` percentage reported in scan results.
+- It is written by Python, not the Rust heartbeat: `network_state_remote_loop` (`main.py`) publishes it alongside `ssid`/`ip_address` under source `supabase_bridge`, so `state.rssi` and `state.latency` are **not** co-timed and a reader must not assume one write carries both.
+- The value comes from `iwconfig wlan0` (`Signal level=(-\d+)`), cached for 5s by `python_websocket/wifi_operations.get_wifi_rssi_cached()`; `states.settings` colors the offline WiFi icon from the same accessor.
+- It publishes only on first sight or after the reading moves by at least 5 dBm (deadband), so a stationary device does not write this row every poll.
+- When the reading is unavailable (`iwconfig` missing, `wlan0` down, no match), the key is **omitted**. Because patches merge with `||`, the last known value survives instead of being blanked.
+- `rssi` is a firmware-writable field: it is whitelisted in `sanitize_firmware_device_patch` (migration `20261012120000_allow_firmware_rssi_field.sql`) and in `_FIRMWARE_WRITABLE_TOP_LEVEL` (`supabase_sync_bridge.py`). It is also in the outbox scalar-coalesce key set, so a queued reading merges with newer ones rather than retrying a stale value.
+
 ### Rough device online time
 
 - `device_uptime` stores one lifetime aggregate row per device: `online_seconds` and the latest `last_seen_at`.
