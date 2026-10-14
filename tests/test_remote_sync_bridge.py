@@ -48,8 +48,46 @@ def test_build_initial_state_includes_remote_parity_fields(monkeypatch):
     assert state["games"] == []
 
 
-def test_request_device_reset_state_sends_expected_payload(monkeypatch, tmp_path):
-    captured = []
+def test_request_device_reset_queues_a_command_without_a_game_list(monkeypatch):
+    """A reset is a command, so nothing caller-supplied reaches the wire.
+
+    This replaces the test that pinned the old reset payload shape. The reset no
+    longer publishes a patch at all: it enqueues a reset-kind entry whose socket
+    frame the bridge turns into `reset_remote_device(cfg.device_id)`.
+    """
+    published = []
+    monkeypatch.setattr(
+        rsb._ssb,
+        "publish_device_state_update",
+        lambda payload, source=None: published.append((payload, source)),
+    )
+
+    enqueued = []
+
+    class _Outbox:
+        def enqueue(self, patch, *, full=False, source=None, kind="patch"):
+            enqueued.append((patch, full, source, kind))
+            return "shim-ref"
+
+    engine = rsb._ssb.SyncEngine(
+        on_apply_config=lambda _cfg: None,
+        merge_on_first_connect=lambda cfg: cfg,
+        normalize_config=rsb._ssb._normalize_config_payload,
+        remember_remote_game_ids=lambda _cfg: None,
+    )
+    engine.attach_outbox(_Outbox())
+    monkeypatch.setattr(rsb._ssb, "_sync_engine", engine)
+
+    ref = rsb.request_device_reset()
+
+    assert ref == "shim-ref"
+    # Nothing goes through the patch path, which is exactly where the old reset's
+    # "games": [] was dropped by the sanitizer on its way to the socket.
+    assert published == []
+    assert enqueued == [({}, False, None, "reset_device")]
+
+
+def test_build_initial_state_keeps_serial_and_identity(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(rsb._ssb, "resolve_pixeldarts_hardware_version", lambda: "")
     monkeypatch.setattr(rsb._ssb.device_json_identity, "load_boot_serial", lambda: "SN-RESET")
@@ -65,37 +103,17 @@ def test_request_device_reset_state_sends_expected_payload(monkeypatch, tmp_path
             },
             f,
         )
-    monkeypatch.setattr(
-        rsb._ssb,
-        "publish_device_state_update",
-        lambda payload, source=None: captured.append((payload, source)),
+
+    state = rsb._build_initial_state(
+        {
+            "id": "AA:BB:CC:DD:EE:FF",
+            "name": "Kitchen",
+            "brightness": "40",
+            "volume": "30",
+        }
     )
 
-    rsb.request_device_reset_state()
-
-    assert len(captured) == 1
-    payload, source = captured[0]
-    assert source == "supabase_bridge_init"
-    assert payload["ip_address"] == ""
-    assert payload["ssid"] == ""
-    assert payload["pages"] == []
-    assert payload["games"] == []
-    assert payload["brightness"] == 9
-    assert payload["volume"] == 100
-    assert payload["dim_window"] == {
-        "dim_window_enabled": False,
-        "dim_window_start": "22:00",
-        "dim_window_end": "8:00",
-        "dim_level": 10,
-        "dim_restore_seconds": 5,
-    }
-    assert payload["device_info"] == {
-        "id": "AA:BB:CC:DD:EE:FF",
-        "sn": "SN-RESET",
-        "model": "PixelBoard",
-        "name": "Kitchen",
-    }
-    assert isinstance(payload.get("pages_updated_at"), str)
-    assert payload["pages_updated_at"] != ""
-    assert isinstance(payload.get("device_updated_at"), str)
-    assert payload["device_updated_at"] != ""
+    assert state["device_info"]["id"] == "AA:BB:CC:DD:EE:FF"
+    assert state["device_info"]["sn"] == "SN-RESET"
+    assert state["device_info"]["model"] == "PixelBoard"
+    assert state["device_info"]["name"] == "Kitchen"

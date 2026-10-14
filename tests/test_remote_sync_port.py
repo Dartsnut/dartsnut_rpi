@@ -19,6 +19,6 @@ def test_noop_remote_sync_request_methods_are_safe():
     n = rsp.NoOpRemoteSync()
     n.request_set_game_status("g", "ready")
     n.request_set_all_games_ready()
-    n.request_device_reset_state()
+    assert n.request_device_reset() == ""
     n.start_sync_if_available({}, lambda: None, lambda _c: None)
     n.restart_sync({}, lambda: None, lambda _c: None)

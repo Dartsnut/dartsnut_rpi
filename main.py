@@ -459,7 +459,7 @@ def _run_device_reset_sequence() -> None:
     _network_state_refresh_event.clear()
     try:
         request_confirm_and_forget_wifi(
-            request_device_reset_state=get_remote_sync().request_device_reset_state,
+            request_device_reset_state=get_remote_sync().request_device_reset,
             confirm_event=_reset_remote_confirm_event,
             confirm_timeout_seconds=_RESET_CONFIRM_TIMEOUT_SECONDS,
             forget_wifi=machine_api.forget_wifi,
