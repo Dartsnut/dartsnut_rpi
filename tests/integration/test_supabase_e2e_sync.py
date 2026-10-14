@@ -75,13 +75,21 @@ def test_device_action_set_device_name_publishes_remote(run_action, websocket_re
     assert fake_remote_sync.published[-1] == {"device_info": {"name": "Kitchen"}}
 
 
-# Reset-state payload contract
-def test_remote_reset_request_uses_expected_payload(fake_remote_sync):
-    fake_remote_sync.request_device_reset_state()
-    assert fake_remote_sync.published[-1] == {
-        "ip_address": "",
-        "ssid": "",
-        "pages": [],
-        "games": [],
-        "dim_window": {"dim_window_enabled": False},
-    }
+# Reset contract
+def test_remote_reset_request_returns_an_observable_ref(fake_remote_sync):
+    """A reset is a command, not a published patch.
+
+    This replaces the test that pinned the old reset payload shape. Through the
+    remote-sync interface the call now hands back a ref and publishes nothing:
+    the old payload was inert on the wire (the sanitizer dropped its empty games
+    list) and its apply path is gone.
+    """
+    ref = fake_remote_sync.request_device_reset()
+
+    assert ref
+    assert fake_remote_sync.status_of(ref) == "pending"
+
+    fake_remote_sync.ack(ref)
+
+    assert fake_remote_sync.status_of(ref) == "acked"
+    assert fake_remote_sync.published == []
