@@ -11,7 +11,7 @@ device UI. A future optional implementation can mirror publishes over WebSocket 
 
 from __future__ import annotations
 
-from typing import Any, Callable, Dict, Optional, Protocol
+from typing import Any, Callable, Dict, Optional, Protocol, runtime_checkable
 
 try:
     import supabase_sync_bridge as _ssb
@@ -22,6 +22,7 @@ except ImportError:
     _SUPABASE_AVAILABLE = False
 
 
+@runtime_checkable
 class RemoteSyncPort(Protocol):
     """Outbound device state + inbound config registration for remote sync."""
 

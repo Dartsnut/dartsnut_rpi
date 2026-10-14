@@ -121,9 +121,10 @@ class SyncEngine:
     def ref_status(self, ref: str) -> Optional[str]:
         """Transport outcome of a queued ref, or None when nothing can answer.
 
-        "pending" until the transport reports anything, then "acked" or
-        "error". "" and a ref this engine never queued both read as None: there
-        is no outbox attached, or no such write, so no caller can watch it.
+        OUTCOME_PENDING until the transport reports anything, then OUTCOME_ACKED
+        or OUTCOME_ERROR. "" and a ref this engine never queued both read as
+        None: there is no outbox attached, or no such write, so no caller can
+        watch it.
         """
         if self.outbox is None:
             return None

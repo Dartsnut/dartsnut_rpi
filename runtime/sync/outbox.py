@@ -9,6 +9,8 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
 
+from runtime.sync.outcomes import OUTCOME_ACKED, OUTCOME_ERROR, OUTCOME_PENDING
+
 _log = logging.getLogger(__name__)
 
 _DEFAULT_BACKOFF_SECONDS = (1.0, 2.0, 4.0, 8.0, 16.0, 30.0)
@@ -111,14 +113,14 @@ class SyncOutbox:
                     self._last_acked_scalars[key] = value
             if ref in self._order:
                 self._order.remove(ref)
-            self._record_outcome(ref, "acked")
+            self._record_outcome(ref, OUTCOME_ACKED)
 
     def on_error(self, ref: str, message: str = "") -> None:
         with self._lock:
             # The report is recorded whether or not the entry is still queued: a
             # failed attempt keeps the entry for retry, but the caller watching
             # this ref needs to know the attempt failed.
-            self._record_outcome(ref, "error")
+            self._record_outcome(ref, OUTCOME_ERROR)
             entry = self._pending.get(ref)
             if entry is None:
                 return
@@ -139,10 +141,10 @@ class SyncOutbox:
     def ref_status(self, ref: str) -> Optional[str]:
         """Transport outcome of a ref, or None when the ref is unknown.
 
-        "pending" until the transport reports anything, then "acked" or "error"
-        from the most recent report. "error" is not final — the entry stays
-        queued for retry, so a later ack supersedes it — which is what lets a
-        caller keep waiting on a call that failed once.
+        OUTCOME_PENDING until the transport reports anything, then OUTCOME_ACKED
+        or OUTCOME_ERROR from the most recent report. OUTCOME_ERROR is not final —
+        the entry stays queued for retry, so a later ack supersedes it — which is
+        what lets a caller keep waiting on a call that failed once.
         """
         if not ref:
             return None
@@ -151,27 +153,8 @@ class SyncOutbox:
             if reported is not None:
                 return reported
             if ref in self._pending:
-                return "pending"
+                return OUTCOME_PENDING
             return None
-
-    def wait_for_ref(self, ref: str, timeout: float) -> Optional[str]:
-        """Block until `ref` settles or `timeout` elapses.
-
-        Returns the first reported status ("acked" or "error"), or None on
-        timeout or for a ref this outbox never queued.
-        """
-        if not ref:
-            return None
-        deadline = time.monotonic() + max(0.0, float(timeout))
-        while True:
-            status = self.ref_status(ref)
-            if status is None:
-                return None
-            if status != "pending":
-                return status
-            if time.monotonic() >= deadline:
-                return None
-            time.sleep(0.05)
 
     def _record_outcome(self, ref: str, status: str) -> None:
         """Remember a ref's latest transport report, keeping the history bounded.

@@ -17,6 +17,7 @@ from runtime.bluetooth_qr import (
 )
 import runtime.machine_api as machine_api
 from runtime.remote_sync_port import get_remote_sync
+from runtime.sync.outcomes import OUTCOME_ACKED, OUTCOME_ERROR
 from states.base import BaseState
 from runtime.brightness import (
     clamp_brightness_level,
@@ -1014,9 +1015,9 @@ class SettingsState(BaseState):
             except Exception as e:
                 _log.warning("settings: reset status lookup failed: %s", e)
                 status = None
-        if status == "acked":
+        if status == OUTCOME_ACKED:
             self._close_reset_overlay()
-        elif status == "error":
+        elif status == OUTCOME_ERROR:
             self._reset_request_failed = True
 
     def _render_reset_overlay(self, ctx, image):

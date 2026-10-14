@@ -35,6 +35,7 @@ from runtime.remote_device_config import (
 )
 from runtime.sync.engine import SyncEngine
 from runtime.sync.outbox import KIND_RESET, SyncOutbox
+from runtime.sync.outcomes import OUTCOME_ACKED, OUTCOME_ERROR, OUTCOME_PENDING
 
 # The standard twelve, pinned in the same order `public.remote_device_reset_state`
 # defines them. Kept as a literal rather than imported: the list is the contract,
@@ -183,7 +184,7 @@ def test_reset_is_not_coalesced_away_by_an_earlier_scalar_patch():
 
 
 def test_reset_call_returns_a_ref_the_caller_can_observe():
-    """The returned ref settles to "acked" when the transport acknowledges it."""
+    """The returned ref settles to OUTCOME_ACKED when the transport acknowledges it."""
     engine = SyncEngine(
         on_apply_config=lambda _cfg: None,
         merge_on_first_connect=lambda cfg: cfg,
@@ -202,13 +203,12 @@ def test_reset_call_returns_a_ref_the_caller_can_observe():
     ref = engine.publish_reset()
 
     assert ref
-    assert outbox.ref_status(ref) == "pending"
+    assert outbox.ref_status(ref) == OUTCOME_PENDING
     assert resets == [ref]
 
     outbox.on_ack(ref)
 
-    assert outbox.ref_status(ref) == "acked"
-    assert outbox.wait_for_ref(ref, timeout=0.1) == "acked"
+    assert outbox.ref_status(ref) == OUTCOME_ACKED
     # The patch sender was never used for a reset.
     assert sent == []
 
@@ -231,11 +231,10 @@ def test_reset_ref_reports_transport_error_then_ack():
     ref = engine.publish_reset()
     outbox.on_error(ref, "reset failed")
 
-    assert outbox.ref_status(ref) == "error"
-    assert outbox.wait_for_ref(ref, timeout=0.1) == "error"
+    assert outbox.ref_status(ref) == OUTCOME_ERROR
 
     outbox.on_ack(ref)
-    assert outbox.ref_status(ref) == "acked"
+    assert outbox.ref_status(ref) == OUTCOME_ACKED
 
 
 def test_publish_partial_still_returns_a_usable_value():

@@ -99,6 +99,11 @@ begin
   returning * into v_row;
 
   perform public.record_device_presence(p_device_id, v_now);
+  -- Playtime written by a reset is deliberately unattributed: the reset endpoint's
+  -- one-argument contract carries no user id, and the user id on the request frame
+  -- cannot reach here. So games the reset leaves not-playing settle any active
+  -- row per attribution, and a game the reset marks playing starts a zero-second
+  -- row under NULL user_id instead of the real one the patch path would name.
   perform public.record_game_presence(p_device_id, v_row.state -> 'games', null, v_now);
 
   return v_row;

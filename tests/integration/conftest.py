@@ -14,6 +14,7 @@ from runtime.remote_device_config import (
     RemoteDeviceConfigApplier,
     RemoteDeviceConfigDependencies,
 )
+from runtime.sync.outcomes import OUTCOME_ACKED, OUTCOME_PENDING
 from runtime.websocket_actions import handle_action_message
 from runtime.websocket_ports import (
     BluetoothOpsPort,
@@ -89,11 +90,11 @@ class FakeRemoteSync:
         if ref in self.pending_refs:
             self.pending_refs.remove(ref)
 
-    def status_of(self, ref: str) -> str | None:
+    def ref_status(self, ref: str) -> str | None:
         if ref in self.pending_refs:
-            return "pending"
+            return OUTCOME_PENDING
         if self.reset_calls and ref.startswith("fake-reset-"):
-            return "acked"
+            return OUTCOME_ACKED
         return None
 
     def is_connected(self) -> bool:
@@ -107,6 +108,7 @@ class FakeRemoteSync:
         device_info: dict[str, Any],
         reload_config: Callable[[], None],
         on_config_updated: Callable[[dict[str, Any]], None],
+        on_game_ready: Callable[[Any], None] | None = None,
     ) -> None:
         self._reload_config = reload_config
         self._on_config_updated = on_config_updated
@@ -116,11 +118,19 @@ class FakeRemoteSync:
         device_info: dict[str, Any],
         reload_config: Callable[[], None],
         on_config_updated: Callable[[dict[str, Any]], None],
+        on_game_ready: Callable[[Any], None] | None = None,
     ) -> None:
-        self.start_sync_if_available(device_info, reload_config, on_config_updated)
+        self.start_sync_if_available(
+            device_info, reload_config, on_config_updated, on_game_ready
+        )
 
     def is_bridge_active(self) -> bool:
         return True
+
+    def is_bridge_stale(self) -> bool:
+        # The fake transport is always live; staleness is a bridge-process
+        # property with no counterpart here.
+        return False
 
     def emit_config(self, config: dict[str, Any]) -> None:
         if self._on_config_updated:
