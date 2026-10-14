@@ -86,9 +86,10 @@ SUPABASE_KEY="<supabase-key>" ./dev_scripts/run_local_supabase_e2e.sh
 
 ## Sync architecture (Python-owned)
 
-- **Rust bridge** (`supabase_bridge/`): credentialed transport only — Realtime subscribe, REST RPC forward, reconnect/health, Unix socket framing. Sends inbound `remote_row` snapshots and returns `ack` / `error` for outbound `rpc_patch` / `initial_state` / `device_state`.
-- **Python sync engine** (`runtime/sync/`): tokenizes raw rows into semantic events, reduces them with timestamp/dedupe caches, applies firmware config, and queues outbound patches through a retry **outbox** when the socket is down.
+- **Rust bridge** (`supabase_bridge/`): credentialed transport only — Realtime subscribe, REST RPC forward, reconnect/health, Unix socket framing. Sends inbound `remote_row` snapshots and returns `ack` / `error` for outbound `rpc_patch` / `initial_state` / `device_state` / `reset_device`.
+- **Python sync engine** (`runtime/sync/`): tokenizes raw rows into semantic events, reduces them with timestamp/dedupe caches, applies firmware config, and queues outbound patches through a retry **outbox** when the socket is down. A device reset is queued the same way but rides its own outbox kind and its own sender, never the patch sender: `request_device_reset()` returns a ref the caller polls for its outcome.
 - **Stored JSON schema** in `remote_devices.state` is unchanged. Older firmware keeps using the legacy `apply_remote_device_patch` RPC with shallow merge semantics. New firmware uses the versioned `apply_remote_device_patch_v2`/`v3` RPCs, which merge partial `games` arrays **by `id`** (see migration `20260603120000_merge_games_array_by_id.sql`) so single-game status patches cannot wipe the full games list during network failures. The reserved `status: "removed"` patch deletes only that game (see `20260928120000_remove_backend_missing_games.sql`).
+- **Device reset** is a remote-only operation performed by the server-side function `public.reset_remote_device(p_device_id text)` (migration `20261014120000_remote_device_reset.sql`). It is not a patch: callers pass only a device id, so nothing the firmware sends can supply games, pages, a source tag, or a full-state flag. The function writes deltas onto the existing row with `||`, replacing the three keys it names — an empty `pages`, the standard twelve games at their pinned versions, and a null user token — so every key it does not name (device identity, firmware, bluetooth, time zone, brightness, volume, dim window, latency, rssi) survives untouched. It deliberately bypasses the id-based games merge, because preserving entries the payload does not name is exactly what makes "these twelve and nothing else" unreachable through the patch path, and it bypasses the field sanitizer rather than widening that allow-list for every other caller. The device then sees the reset as an ordinary inbound row and applies it through the normal reconciliation path.
 - **Game menu resilience**: transient snapshots where all games are `playing`/`downloading` no longer clear the on-device ready set; authoritative empty lists still apply.
 
 ### Unix socket message kinds
@@ -97,9 +98,10 @@ SUPABASE_KEY="<supabase-key>" ./dev_scripts/run_local_supabase_e2e.sh
 |-----------|------|---------|
 | Rust → Python | `ready` | Bridge connected; Python sends initial state |
 | Rust → Python | `remote_row` | Raw remote device state + row metadata (`updated_at`, `last_update_source`) |
-| Rust → Python | `bridge_health` | WS connectivity (`state`) plus REST health (`rest_probe_ok`, `rest_latency_ms` from last successful outbound v2 RPC) |
+| Rust → Python | `bridge_health` | WS connectivity (`state`) plus REST health (`rest_probe_ok`, `rest_latency_ms` from last successful outbound v3 patch RPC) |
 | Rust → Python | `ack` / `error` | Outbound RPC result (`ref` correlates to Python outbox entry) |
 | Python → Rust | `initial_state` / `rpc_patch` / `device_state` | Outbound state patch (with optional `ref`, `full`, `source`) |
+| Python → Rust | `reset_device` | Remote device reset request (with optional `ref`). The frame carries no caller-supplied payload; the bridge posts `{"p_device_id": <its own device id>}` to `public.reset_remote_device` and serialises against the patch RPCs |
 
 Legacy kinds `config` / `config_initial` are still accepted on the Python side for older bridge binaries.
 
@@ -107,18 +109,18 @@ Legacy kinds `config` / `config_initial` are still accepted on the Python side f
 
 - The Rust bridge subscribes to Supabase Realtime (`postgres_changes`) on `public.remote_devices`.
 - Subscription is filtered to this device only: `device_id=eq.<BLE_MAC_UPPER>`.
-- Heartbeat and other `supabase_bridge` snapshots are ignored when local identity matches; snapshots with missing or mismatched identity are forwarded for reconciliation. Bridge game and reset-confirmation snapshots retain their existing handling.
+- Heartbeat and other `supabase_bridge` snapshots are ignored when local identity matches; snapshots with missing or mismatched identity are forwarded for reconciliation. Game snapshots still reach Python reconciliation. A reset row is written under the `supabase_bridge_init` source, which the bridge filter never drops, so it reaches Python the same way.
 - Bridge auto-reconnects with backoff and emits `bridge_health` state over the Unix socket.
 - WebSocket connection setup has bounded TCP/TLS timeouts and exponential reconnect backoff, so transient DNS or network failures do not block recovery indefinitely.
 
 ### REST health and idle `device_updated_at` heartbeat
 
-- `rest_latency_ms` is the round-trip time of the **last successful** `apply_remote_device_patch_v2` RPC (games, settings, initial state, or idle heartbeat). Settings WiFi color uses this write RTT, not a separate read probe.
+- `rest_latency_ms` is the round-trip time of the **last successful** outbound RPC — the `apply_remote_device_patch_v3` write (games, settings, initial state, or idle heartbeat) or a `reset_device` call. Settings WiFi color uses this write RTT, not a separate read probe.
 - Every outbound patch RPC records latency and `last_outbound_at` in the bridge. Failed RPCs clear `rest_probe_ok` until the next success.
 - A background probe wakes every 60s and always emits `bridge_health`. If an outbound RPC succeeded within the last 60s, it **reuses** the cached snapshot (no extra Supabase call).
 - When idle for 60s or more, the probe posts a heartbeat patch (`device_updated_at`, optional `latency`, `last_update_source = supabase_bridge_heartbeat`). Realtime rows with that source are always dropped in Rust before Python sees them (full row state still contains games/pages from the DB merge).
 - `remote_devices.state.latency` is the latest known successful firmware bridge REST latency in milliseconds. It is omitted until the bridge has recorded a successful REST write.
-- All v2 patch RPCs (socket thread and idle probe) share one mutex so concurrent writes cannot race.
+- All v2/v3 patch RPCs (socket thread and idle probe) share one mutex so concurrent writes cannot race, and a reset takes the same lock.
 - Read-only `remote_devices` GET (row existence during initial connect) does not update latency.
 
 ### Associated Wi-Fi RSSI
