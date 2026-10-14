@@ -661,39 +661,6 @@ fn build_config_payload(record: &Value, state: &Value) -> Value {
     payload
 }
 
-fn is_reset_confirmation_state(state: &Value) -> bool {
-    let obj = match state.as_object() {
-        Some(v) => v,
-        None => return false,
-    };
-    if obj.get("ip_address").and_then(|v| v.as_str()) != Some("") {
-        return false;
-    }
-    if let Some(ssid) = obj.get("ssid") {
-        if ssid.as_str() != Some("") {
-            return false;
-        }
-    }
-    if let Some(pages) = obj.get("pages") {
-        if pages.as_array().map_or(true, |a| !a.is_empty()) {
-            return false;
-        }
-    }
-    if let Some(games) = obj.get("games") {
-        if games.as_array().map_or(true, |a| !a.is_empty()) {
-            return false;
-        }
-    }
-    let dim_window = match obj.get("dim_window").and_then(|v| v.as_object()) {
-        Some(v) => v,
-        None => return false,
-    };
-    !dim_window
-        .get("dim_window_enabled")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false)
-}
-
 fn is_game_state_payload(state: &Value) -> bool {
     state.get("games").and_then(|v| v.as_array()).is_some()
 }
@@ -737,8 +704,10 @@ fn should_filter_bridge_echo(
     if source == SOURCE_SUPABASE_BRIDGE_INIT {
         return false;
     }
+    // A reset is never filtered here: it arrives under SOURCE_SUPABASE_BRIDGE_INIT
+    // (returned above) and its state always carries the twelve-game list, so
+    // is_game_state_payload forwards it regardless.
     source == SOURCE_SUPABASE_BRIDGE
-        && !is_reset_confirmation_state(state)
         && !is_game_state_payload(state)
         && !device_identity_mismatch(state, device_id, local_serial)
 }
@@ -1243,32 +1212,6 @@ mod tests {
     fn initial_identity_patch_is_absent_without_identity_fields() {
         assert!(initial_identity_patch(&json!({"volume": 50})).is_none());
     }
-    #[test]
-    fn reset_confirmation_shape_is_detected() {
-        let state = json!({
-            "ip_address": "",
-            "ssid": "",
-            "pages": [],
-            "games": [],
-            "dim_window": {"dim_window_enabled": false}
-        });
-        assert!(is_reset_confirmation_state(&state));
-    }
-
-    #[test]
-    fn reset_confirmation_requires_empty_ip_and_dim_disabled() {
-        let non_reset_state = json!({
-            "ip_address": "192.168.1.2",
-            "dim_window": {"dim_window_enabled": false}
-        });
-        assert!(!is_reset_confirmation_state(&non_reset_state));
-
-        let non_reset_state2 = json!({
-            "ip_address": "",
-            "dim_window": {"dim_window_enabled": true}
-        });
-        assert!(!is_reset_confirmation_state(&non_reset_state2));
-    }
 
     #[test]
     fn game_state_payload_detects_games_array() {
@@ -1281,13 +1224,14 @@ mod tests {
     }
 
     #[test]
-    fn bridge_echo_filter_allows_init_source_reset_roundtrip() {
+    fn bridge_echo_filter_never_filters_the_init_source() {
+        // A reset row carries the standard twelve games and lands under this
+        // source, so this is the shape the filter actually sees on the reset
+        // round-trip.
         let state = json!({
-            "ip_address": "",
-            "ssid": "",
             "pages": [],
-            "games": [],
-            "dim_window": {"dim_window_enabled": false}
+            "games": [{"id": "01dartgame", "version": "1.0.6", "status": "ready"}],
+            "user": {"token": null}
         });
         assert!(!should_filter_bridge_echo(
             SOURCE_SUPABASE_BRIDGE_INIT,

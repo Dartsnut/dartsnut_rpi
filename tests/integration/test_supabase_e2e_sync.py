@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from runtime.remote_sync_port import RemoteSyncPort
+from runtime.sync.outcomes import OUTCOME_ACKED, OUTCOME_PENDING
 from runtime.websocket_ports import JsonOpsPort, WebsocketEndpointConfig, WebsocketServiceRegistry
 
 
@@ -87,9 +89,19 @@ def test_remote_reset_request_returns_an_observable_ref(fake_remote_sync):
     ref = fake_remote_sync.request_device_reset()
 
     assert ref
-    assert fake_remote_sync.status_of(ref) == "pending"
+    assert fake_remote_sync.ref_status(ref) == OUTCOME_PENDING
 
     fake_remote_sync.ack(ref)
 
-    assert fake_remote_sync.status_of(ref) == "acked"
+    assert fake_remote_sync.ref_status(ref) == OUTCOME_ACKED
     assert fake_remote_sync.published == []
+
+
+def test_fake_remote_sync_satisfies_the_port(fake_remote_sync):
+    """The fake stands in for the real port, so it must match its surface.
+
+    `RemoteSyncPort` is runtime_checkable, so this pins the fake to the port's
+    member names: a method renamed on one side only fails here rather than
+    silently testing a transport the production code cannot use.
+    """
+    assert isinstance(fake_remote_sync, RemoteSyncPort)

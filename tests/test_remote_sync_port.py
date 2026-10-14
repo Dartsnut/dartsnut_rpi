@@ -1,5 +1,7 @@
 import runtime.remote_sync_port as rsp
 
+from runtime.sync.outcomes import OUTCOME_ACKED
+
 
 def test_create_default_remote_sync_matches_bridge_availability():
     try:
@@ -39,8 +41,8 @@ def test_supabase_remote_sync_reads_the_ref_outcome_from_the_bridge(monkeypatch)
         @staticmethod
         def reset_ref_status(ref):
             seen.append(ref)
-            return "acked"
+            return OUTCOME_ACKED
 
     monkeypatch.setattr(rsp, "_ssb", _Bridge)
-    assert rsp.SupabaseRemoteSync().ref_status("ref-7") == "acked"
+    assert rsp.SupabaseRemoteSync().ref_status("ref-7") == OUTCOME_ACKED
     assert seen == ["ref-7"]

@@ -1214,9 +1214,9 @@ def request_device_reset() -> str:
 def reset_ref_status(ref: str) -> Optional[str]:
     """Transport outcome of a ref handed back by `request_device_reset`.
 
-    "pending" until the bridge reports a result, then "acked" or "error"; None
-    when there is no engine to ask or the ref is unknown to it. Non-blocking:
-    the caller polls this rather than waiting on a thread.
+    OUTCOME_PENDING until the bridge reports a result, then OUTCOME_ACKED or
+    OUTCOME_ERROR; None when there is no engine to ask or the ref is unknown to
+    it. Non-blocking: the caller polls this rather than waiting on a thread.
     """
     engine = _sync_engine
     if engine is None:
