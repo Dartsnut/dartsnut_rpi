@@ -509,3 +509,166 @@ def test_apply_remote_device_patch_v3_removes_only_requested_game():
     assert query.json()[0]["state"]["games"] == [
         {"id": "g-keep", "status": "ready", "version": "1"}
     ]
+
+
+
+# The standard twelve, pinned in the same order the reset function defines them.
+# Duplicated here on purpose: the point of the contract is that a future
+# migration cannot silently change what a reset produces.
+EXPECTED_RESET_GAMES = [
+    {"id": "01dartgame", "version": "1.0.6", "status": "ready"},
+    {"id": "colorbuster", "version": "1.0.3", "status": "ready"},
+    {"id": "aroundtheworld", "version": "0.4.3", "status": "ready"},
+    {"id": "savingthehostage", "version": "1.0.4", "status": "ready"},
+    {"id": "flipdarts", "version": "0.1.3", "status": "ready"},
+    {"id": "cricket", "version": "1.0.4", "status": "ready"},
+    {"id": "toydarts", "version": "1.0.2", "status": "ready"},
+    {"id": "tictactoe", "version": "0.4.3", "status": "ready"},
+    {"id": "cubecrush", "version": "1.0.3", "status": "ready"},
+    {"id": "minigolf", "version": "0.1.2", "status": "ready"},
+    {"id": "12draw", "version": "0.4.4", "status": "ready"},
+    {"id": "splashgame", "version": "1.0.1", "status": "ready"},
+]
+
+
+def test_reset_remote_device_applies_deltas_and_preserves_untouched_keys():
+    base_url, api_key = _require_contract_env()
+    headers = {
+        "apikey": api_key,
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+    }
+    device_id = f"ITEST-RESET-{uuid.uuid4()}"
+    reset_url = f"{base_url}/rest/v1/rpc/reset_remote_device"
+    row_url = f"{base_url}/rest/v1/remote_devices"
+
+    # Every key the reset does not name, plus a stale game absent from the twelve
+    # so the replace-not-merge property is observable.
+    seeded = {
+        "device_info": {
+            "id": device_id,
+            "sn": "SN-RESET-1",
+            "model": "PixelDart",
+            "hardware_version": "2.1",
+            "name": "Den",
+        },
+        "firmware": {"version": "2.1.0", "update": True},
+        "bluetooth": {"controllers": [{"mac": "AA:BB:CC:DD:EE:FF"}], "is_scan": False},
+        "time_zone": "Asia/Taipei",
+        "brightness": 7,
+        "volume": 42,
+        "dim_window": {"dim_window_enabled": True, "dim_level": 10},
+        "latency": 123,
+        "rssi": "-56",
+        "pages": [{"id": "page-1", "widgets": []}],
+        "games": [
+            {"id": "stale-game", "status": "playing", "version": "9.9.9"},
+            {"id": "01dartgame", "status": "ready", "version": "0.0.1"},
+        ],
+        "user": {"token": "stale-token", "id": "user-1"},
+    }
+    seed = requests.post(
+        row_url,
+        headers={**headers, "Prefer": "return=representation"},
+        json={
+            "device_id": device_id,
+            "state": seeded,
+            "last_update_source": "integration_test",
+        },
+        timeout=15,
+    )
+    assert seed.status_code in (200, 201), seed.text
+
+    reset = requests.post(
+        reset_url,
+        headers=headers,
+        json={"p_device_id": device_id},
+        timeout=15,
+    )
+    assert reset.status_code in (200, 201, 204), reset.text
+
+    query = requests.get(
+        row_url,
+        headers=headers,
+        params={"device_id": f"eq.{device_id}", "select": "state,last_update_source"},
+        timeout=15,
+    )
+    assert query.status_code == 200, query.text
+    rows = query.json()
+    assert len(rows) == 1
+    state = rows[0]["state"]
+
+    # The three things the reset names.
+    assert state["pages"] == []
+    assert state["games"] == EXPECTED_RESET_GAMES
+
+    # The token must be an object whose token is null, never a JSON null. A bare
+    # null is ignored by the device's token-cache updater and the cached token
+    # file would survive the reset, so assert the container as well as the value.
+    assert isinstance(state["user"], dict)
+    assert "token" in state["user"]
+    assert state["user"]["token"] is None
+
+    # Games are replaced wholesale, not merged by id: the stale entry is gone and
+    # the pre-existing 01dartgame entry was overwritten at the pinned version.
+    assert [g["id"] for g in state["games"]] == [g["id"] for g in EXPECTED_RESET_GAMES]
+    assert [g for g in state["games"] if g["id"] == "01dartgame"] == [
+        {"id": "01dartgame", "version": "1.0.6", "status": "ready"}
+    ]
+
+    # The load-bearing negative assertion: everything the reset does not name
+    # survives unchanged. A regression to a full replace fails here first.
+    assert state["device_info"] == seeded["device_info"]
+    assert state["firmware"] == seeded["firmware"]
+    assert state["bluetooth"] == seeded["bluetooth"]
+    assert state["time_zone"] == seeded["time_zone"]
+    assert state["brightness"] == seeded["brightness"]
+    assert state["volume"] == seeded["volume"]
+    assert state["dim_window"] == seeded["dim_window"]
+    assert state["latency"] == seeded["latency"]
+    assert state["rssi"] == seeded["rssi"]
+
+    # The reset is attributed to the firmware boot-time source: the one source the
+    # bridge's echo filter passes through unconditionally.
+    assert rows[0]["last_update_source"] == "supabase_bridge_init"
+
+
+def test_reset_remote_device_without_existing_row_writes_nothing():
+    # Pinned behaviour, deliberate: a reset for a device id with no row returns
+    # null and creates nothing. A reset must not invent a device, and a partial row
+    # would leave a half-provisioned device that the boot-time identity patch could
+    # never reconcile. This matches apply_remote_device_patch_v2/v3, which also
+    # treat a missing row as a no-op. The call is still accounted as presence,
+    # which is why this test does not assert on device_uptime.
+    base_url, api_key = _require_contract_env()
+    headers = {
+        "apikey": api_key,
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+    }
+    device_id = f"ITEST-RESET-MISSING-{uuid.uuid4()}"
+    reset_url = f"{base_url}/rest/v1/rpc/reset_remote_device"
+    row_url = f"{base_url}/rest/v1/remote_devices"
+
+    reset = requests.post(
+        reset_url,
+        headers=headers,
+        json={"p_device_id": device_id},
+        timeout=15,
+    )
+    assert reset.status_code in (200, 201, 204), reset.text
+    # The function returns NULL, and that is the contract: PostgREST serialises
+    # a NULL composite as an all-null object rather than a bare JSON null, so
+    # assert every returned column is null. A function that instead inserted a
+    # partial row would hand back the row it created and fail here.
+    body = reset.json()
+    assert body is None or all(value is None for value in body.values())
+
+    query = requests.get(
+        row_url,
+        headers=headers,
+        params={"device_id": f"eq.{device_id}", "select": "state"},
+        timeout=15,
+    )
+    assert query.status_code == 200, query.text
+    assert query.json() == []
