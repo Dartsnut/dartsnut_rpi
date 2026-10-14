@@ -501,27 +501,14 @@ fn apply_initial_state_with_retry(
                 }
             }
             Err(e) => {
+                // An unknown existence result is not an absent row. Writing the
+                // full local state here would replace the remote row — pages,
+                // games and settings — on a single transient lookup failure.
+                // Retry the probe instead and wait for a definitive answer.
                 eprintln!(
-                    "bridge: remote row lookup failed (attempt {attempt}/{max_attempts}): {e}"
+                    "bridge: remote row lookup failed (attempt {attempt}/{max_attempts}): {e}; deferring initial state write"
                 );
-                match rpc_apply_patch_recorded(
-                    client,
-                    cfg,
-                    patch.clone(),
-                    true,
-                    None,
-                    user_id,
-                    rpc_lock,
-                    probe_state,
-                ) {
-                    Ok(()) => return Ok(()),
-                    Err(write_err) => {
-                        eprintln!(
-                            "bridge: fallback full init failed (attempt {attempt}/{max_attempts}): {write_err}"
-                        );
-                        last_err = Some(write_err);
-                    }
-                }
+                last_err = Some(e);
             }
         }
 
@@ -1601,6 +1588,213 @@ mod tests {
         assert!(requests[1].starts_with("POST /rest/v1/rpc/apply_remote_device_patch_v3 "));
         assert!(requests[2].starts_with("GET /rest/v1/remote_devices?"));
         assert!(requests[3].starts_with("POST /rest/v1/rpc/apply_remote_device_patch_v3 "));
+    }
+
+    #[test]
+    fn failed_existence_probe_never_writes_full_local_state() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        listener
+            .set_nonblocking(true)
+            .expect("set listener nonblocking");
+        let (tx, rx) = mpsc::channel();
+        // Fixed request count: failing probe, retried probe, full write. The
+        // server exits by itself, so the channel is drained after `join` and no
+        // request can be lost to a race.
+        let expected_requests = 3;
+        let server = thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let mut index = 0;
+            while index < expected_requests && Instant::now() < deadline {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let mut buf = [0u8; 8192];
+                        let n = stream.read(&mut buf).unwrap_or(0);
+                        if n == 0 {
+                            // Connection closed by the client (pooled keep-alive),
+                            // not a request: it must not consume a server slot.
+                            continue;
+                        }
+                        let request = String::from_utf8_lossy(&buf[..n]).to_string();
+                        let _ = tx.send(request);
+                        let (status, status_text, body): (u16, &str, &[u8]) = match index {
+                            0 => (500, "Internal Server Error", b"temporary"),
+                            1 => (200, "OK", b"[]"),
+                            _ => (200, "OK", b"{}"),
+                        };
+                        let response = format!(
+                            "HTTP/1.1 {status} {status_text}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = stream.write_all(response.as_bytes());
+                        let _ = stream.write_all(body);
+                        index += 1;
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let cfg = SupabaseConfig {
+            url: format!("http://127.0.0.1:{}", addr.port()),
+            key: "test-key".to_string(),
+            device_id: "AA:BB:CC:DD:EE:FF".to_string(),
+            local_serial: Some("SN-1".to_string()),
+        };
+        let client = Client::builder()
+            .timeout(Duration::from_secs(3))
+            .build()
+            .expect("client");
+        let rpc_lock = Arc::new(Mutex::new(()));
+        let probe_state = Arc::new(Mutex::new(ProbeState::default()));
+
+        apply_initial_state_with_retry(
+            &client,
+            &cfg,
+            json!({
+                "device_info": {"id": "AA:BB:CC:DD:EE:FF", "sn": "SN-1"},
+                "volume": 50
+            }),
+            &rpc_lock,
+            &probe_state,
+            None,
+        )
+        .expect("absent row creation after probe retry");
+
+        let _ = server.join();
+        let requests: Vec<String> = rx.try_iter().collect();
+
+        assert!(requests[0].starts_with("GET /rest/v1/remote_devices?"));
+
+        let first_post = requests
+            .iter()
+            .position(|r| r.starts_with("POST /rest/v1/rpc/apply_remote_device_patch_v3 "));
+        let replies_before_write = &requests[1..first_post.unwrap_or(requests.len())];
+        assert!(
+            !replies_before_write.is_empty(),
+            "the failed probe must be retried before any write: {requests:?}"
+        );
+        assert!(
+            replies_before_write
+                .iter()
+                .all(|r| r.starts_with("GET /rest/v1/remote_devices?")),
+            "no write may follow an inconclusive probe: {requests:?}"
+        );
+        let first_post = first_post.expect("the confirmed-absent row must still be created");
+
+        let body = requests[first_post]
+            .split("\r\n\r\n")
+            .nth(1)
+            .expect("http body");
+        let body: Value = serde_json::from_str(body).expect("json body");
+        assert_eq!(
+            body.get("p_full"),
+            Some(&json!(true)),
+            "once the row is confirmed absent, creation still writes full local state"
+        );
+    }
+
+    #[test]
+    fn failed_existence_probe_does_not_patch_a_present_row() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        listener
+            .set_nonblocking(true)
+            .expect("set listener nonblocking");
+        let (tx, rx) = mpsc::channel();
+        // Fixed request count: failing probe, retried probe, identity patch.
+        let expected_requests = 3;
+        let server = thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let mut index = 0;
+            while index < expected_requests && Instant::now() < deadline {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let mut buf = [0u8; 8192];
+                        let n = stream.read(&mut buf).unwrap_or(0);
+                        if n == 0 {
+                            // Connection closed by the client (pooled keep-alive),
+                            // not a request: it must not consume a server slot.
+                            continue;
+                        }
+                        let request = String::from_utf8_lossy(&buf[..n]).to_string();
+                        let _ = tx.send(request);
+                        let (status, status_text, body): (u16, &str, &[u8]) = match index {
+                            0 => (503, "Service Unavailable", b"temporary"),
+                            1 => (200, "OK", br#"[{"device_id":"AA:BB:CC:DD:EE:FF"}]"#),
+                            _ => (200, "OK", b"{}"),
+                        };
+                        let response = format!(
+                            "HTTP/1.1 {status} {status_text}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = stream.write_all(response.as_bytes());
+                        let _ = stream.write_all(body);
+                        index += 1;
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let cfg = SupabaseConfig {
+            url: format!("http://127.0.0.1:{}", addr.port()),
+            key: "test-key".to_string(),
+            device_id: "AA:BB:CC:DD:EE:FF".to_string(),
+            local_serial: Some("SN-1".to_string()),
+        };
+        let client = Client::builder()
+            .timeout(Duration::from_secs(3))
+            .build()
+            .expect("client");
+        let rpc_lock = Arc::new(Mutex::new(()));
+        let probe_state = Arc::new(Mutex::new(ProbeState::default()));
+
+        apply_initial_state_with_retry(
+            &client,
+            &cfg,
+            json!({
+                "device_info": {"id": "AA:BB:CC:DD:EE:FF", "sn": "SN-1"},
+                "pages": [{"id": "p1"}],
+                "volume": 50
+            }),
+            &rpc_lock,
+            &probe_state,
+            None,
+        )
+        .expect("identity patch after probe retry");
+
+        let _ = server.join();
+        let requests: Vec<String> = rx.try_iter().collect();
+
+        assert!(requests[0].starts_with("GET /rest/v1/remote_devices?"));
+        assert!(
+            requests[1].starts_with("GET /rest/v1/remote_devices?"),
+            "the failed probe must be retried before any write: {requests:?}"
+        );
+        assert!(
+            requests[2].starts_with("POST /rest/v1/rpc/apply_remote_device_patch_v3 "),
+            "the retried probe is definitive and must be acted on: {requests:?}"
+        );
+        assert_eq!(
+            requests.len(),
+            3,
+            "no further write may be issued: {requests:?}"
+        );
+
+        let body = requests[2].split("\r\n\r\n").nth(1).expect("http body");
+        let body: Value = serde_json::from_str(body).expect("json body");
+        assert_eq!(body.get("p_full"), Some(&json!(false)));
+        assert_eq!(
+            body.get("p_patch"),
+            Some(&json!({"device_info": {"id": "AA:BB:CC:DD:EE:FF", "sn": "SN-1"}}))
+        );
     }
 
     #[test]
