@@ -1003,7 +1003,17 @@ class RemoteDeviceConfigApplier:
             else:
                 games_cfg = normalize_games_list(config)
                 self._reconcile_local_game_folders(games_cfg)
-                if games_cfg and (skip_game_commands or skip_games_dedupe):
+                # A reset row lands under the init source with every game marked
+                # "downloading". The command loop below treats bridge-sourced
+                # statuses as the device's own echo and skips them, so without this
+                # nothing would ever fetch those games or settle them to "ready".
+                reset_init_source = (
+                    str(config.get("last_update_source") or "").strip().lower()
+                    == "supabase_bridge_init"
+                )
+                if games_cfg and (
+                    skip_game_commands or skip_games_dedupe or reset_init_source
+                ):
                     self._reconcile_downloading_games(games_cfg)
                 if not skip_game_commands:
                     self._apply_menu_ready_from_games(ctx, games_cfg)

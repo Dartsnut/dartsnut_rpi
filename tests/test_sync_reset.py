@@ -41,18 +41,18 @@ from runtime.sync.outcomes import OUTCOME_ACKED, OUTCOME_ERROR, OUTCOME_PENDING
 # defines them. Kept as a literal rather than imported: the list is the contract,
 # and a test that derived it from the code under test could not catch a change.
 RESET_GAMES = [
-    {"id": "01dartgame", "version": "1.0.6", "status": "ready"},
-    {"id": "colorbuster", "version": "1.0.3", "status": "ready"},
-    {"id": "aroundtheworld", "version": "0.4.3", "status": "ready"},
-    {"id": "savingthehostage", "version": "1.0.4", "status": "ready"},
-    {"id": "flipdarts", "version": "0.1.3", "status": "ready"},
-    {"id": "cricket", "version": "1.0.4", "status": "ready"},
-    {"id": "toydarts", "version": "1.0.2", "status": "ready"},
-    {"id": "tictactoe", "version": "0.4.3", "status": "ready"},
-    {"id": "cubecrush", "version": "1.0.3", "status": "ready"},
-    {"id": "minigolf", "version": "0.1.2", "status": "ready"},
-    {"id": "12draw", "version": "0.4.4", "status": "ready"},
-    {"id": "splashgame", "version": "1.0.1", "status": "ready"},
+    {"id": "01dartgame", "version": "1.0.6", "status": "downloading"},
+    {"id": "colorbuster", "version": "1.0.3", "status": "downloading"},
+    {"id": "aroundtheworld", "version": "0.4.3", "status": "downloading"},
+    {"id": "savingthehostage", "version": "1.0.4", "status": "downloading"},
+    {"id": "flipdarts", "version": "0.1.3", "status": "downloading"},
+    {"id": "cricket", "version": "1.0.4", "status": "downloading"},
+    {"id": "toydarts", "version": "1.0.2", "status": "downloading"},
+    {"id": "tictactoe", "version": "0.4.3", "status": "downloading"},
+    {"id": "cubecrush", "version": "1.0.3", "status": "downloading"},
+    {"id": "minigolf", "version": "0.1.2", "status": "downloading"},
+    {"id": "12draw", "version": "0.4.4", "status": "downloading"},
+    {"id": "splashgame", "version": "1.0.1", "status": "downloading"},
 ]
 
 
@@ -340,6 +340,13 @@ def _write_local_game(tmp_path, game_id, version="1.0.0"):
     return game_dir
 
 
+def _local_version(tmp_path, game_id):
+    conf = tmp_path / "apps" / game_id / "conf.json"
+    if not conf.exists():
+        return None
+    return json.loads(conf.read_text(encoding="utf-8")).get("version")
+
+
 def _wire_device(tmp_path, monkeypatch):
     """A real engine + real applier over stubbed device side effects.
 
@@ -383,7 +390,7 @@ def _wire_device(tmp_path, monkeypatch):
         term_game_process=lambda g: events["terminated"].append(g),
         ensure_game_downloaded=lambda gid, ver: True,
         cancel_game_download=lambda gid: events["cancelled"].append(gid),
-        local_game_version_matches=lambda *_a: False,
+        local_game_version_matches=lambda gid, ver: _local_version(tmp_path, gid) == ver,
         perform_update=lambda: {},
         get_version=lambda: {},
     )

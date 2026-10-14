@@ -516,18 +516,18 @@ def test_apply_remote_device_patch_v3_removes_only_requested_game():
 # Duplicated here on purpose: the point of the contract is that a future
 # migration cannot silently change what a reset produces.
 EXPECTED_RESET_GAMES = [
-    {"id": "01dartgame", "version": "1.0.6", "status": "ready"},
-    {"id": "colorbuster", "version": "1.0.3", "status": "ready"},
-    {"id": "aroundtheworld", "version": "0.4.3", "status": "ready"},
-    {"id": "savingthehostage", "version": "1.0.4", "status": "ready"},
-    {"id": "flipdarts", "version": "0.1.3", "status": "ready"},
-    {"id": "cricket", "version": "1.0.4", "status": "ready"},
-    {"id": "toydarts", "version": "1.0.2", "status": "ready"},
-    {"id": "tictactoe", "version": "0.4.3", "status": "ready"},
-    {"id": "cubecrush", "version": "1.0.3", "status": "ready"},
-    {"id": "minigolf", "version": "0.1.2", "status": "ready"},
-    {"id": "12draw", "version": "0.4.4", "status": "ready"},
-    {"id": "splashgame", "version": "1.0.1", "status": "ready"},
+    {"id": "01dartgame", "version": "1.0.6", "status": "downloading"},
+    {"id": "colorbuster", "version": "1.0.3", "status": "downloading"},
+    {"id": "aroundtheworld", "version": "0.4.3", "status": "downloading"},
+    {"id": "savingthehostage", "version": "1.0.4", "status": "downloading"},
+    {"id": "flipdarts", "version": "0.1.3", "status": "downloading"},
+    {"id": "cricket", "version": "1.0.4", "status": "downloading"},
+    {"id": "toydarts", "version": "1.0.2", "status": "downloading"},
+    {"id": "tictactoe", "version": "0.4.3", "status": "downloading"},
+    {"id": "cubecrush", "version": "1.0.3", "status": "downloading"},
+    {"id": "minigolf", "version": "0.1.2", "status": "downloading"},
+    {"id": "12draw", "version": "0.4.4", "status": "downloading"},
+    {"id": "splashgame", "version": "1.0.1", "status": "downloading"},
 ]
 
 
@@ -613,7 +613,7 @@ def test_reset_remote_device_applies_deltas_and_preserves_untouched_keys():
     # the pre-existing 01dartgame entry was overwritten at the pinned version.
     assert [g["id"] for g in state["games"]] == [g["id"] for g in EXPECTED_RESET_GAMES]
     assert [g for g in state["games"] if g["id"] == "01dartgame"] == [
-        {"id": "01dartgame", "version": "1.0.6", "status": "ready"}
+        {"id": "01dartgame", "version": "1.0.6", "status": "downloading"}
     ]
 
     # The load-bearing negative assertion: everything the reset does not name

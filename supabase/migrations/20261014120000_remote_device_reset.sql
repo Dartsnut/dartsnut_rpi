@@ -27,18 +27,18 @@ as $$
   select jsonb_build_object(
     'pages', '[]'::jsonb,
     'games', jsonb_build_array(
-      jsonb_build_object('id', '01dartgame', 'version', '1.0.6', 'status', 'ready'),
-      jsonb_build_object('id', 'colorbuster', 'version', '1.0.3', 'status', 'ready'),
-      jsonb_build_object('id', 'aroundtheworld', 'version', '0.4.3', 'status', 'ready'),
-      jsonb_build_object('id', 'savingthehostage', 'version', '1.0.4', 'status', 'ready'),
-      jsonb_build_object('id', 'flipdarts', 'version', '0.1.3', 'status', 'ready'),
-      jsonb_build_object('id', 'cricket', 'version', '1.0.4', 'status', 'ready'),
-      jsonb_build_object('id', 'toydarts', 'version', '1.0.2', 'status', 'ready'),
-      jsonb_build_object('id', 'tictactoe', 'version', '0.4.3', 'status', 'ready'),
-      jsonb_build_object('id', 'cubecrush', 'version', '1.0.3', 'status', 'ready'),
-      jsonb_build_object('id', 'minigolf', 'version', '0.1.2', 'status', 'ready'),
-      jsonb_build_object('id', '12draw', 'version', '0.4.4', 'status', 'ready'),
-      jsonb_build_object('id', 'splashgame', 'version', '1.0.1', 'status', 'ready')
+      jsonb_build_object('id', '01dartgame', 'version', '1.0.6', 'status', 'downloading'),
+      jsonb_build_object('id', 'colorbuster', 'version', '1.0.3', 'status', 'downloading'),
+      jsonb_build_object('id', 'aroundtheworld', 'version', '0.4.3', 'status', 'downloading'),
+      jsonb_build_object('id', 'savingthehostage', 'version', '1.0.4', 'status', 'downloading'),
+      jsonb_build_object('id', 'flipdarts', 'version', '0.1.3', 'status', 'downloading'),
+      jsonb_build_object('id', 'cricket', 'version', '1.0.4', 'status', 'downloading'),
+      jsonb_build_object('id', 'toydarts', 'version', '1.0.2', 'status', 'downloading'),
+      jsonb_build_object('id', 'tictactoe', 'version', '0.4.3', 'status', 'downloading'),
+      jsonb_build_object('id', 'cubecrush', 'version', '1.0.3', 'status', 'downloading'),
+      jsonb_build_object('id', 'minigolf', 'version', '0.1.2', 'status', 'downloading'),
+      jsonb_build_object('id', '12draw', 'version', '0.4.4', 'status', 'downloading'),
+      jsonb_build_object('id', 'splashgame', 'version', '1.0.1', 'status', 'downloading')
     ),
     -- An object whose token is null, never a bare JSON null. The device's token
     -- cache updater (runtime/sync/engine.py -> preserve_remote_user_token) only
