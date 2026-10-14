@@ -390,8 +390,6 @@ def test_remote_apply_then_refresh_syncs_menu_game_list(
         remove_local_game_folder=_remove_local_game,
         perform_update=lambda: {"error": False},
         get_version=lambda: {"error": False, "version": "9.9.9"},
-        is_reset_in_progress=lambda: False,
-        on_reset_confirmed=lambda: None,
     )
     runtime = RemoteConfigRuntimeState(startup_firmware_version=None)
     runtime.startup_settlement_completed = True

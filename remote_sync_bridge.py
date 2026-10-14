@@ -33,6 +33,10 @@ def request_device_reset():
     return _ssb.request_device_reset()
 
 
+def reset_ref_status(ref):
+    return _ssb.reset_ref_status(ref)
+
+
 def request_set_dim_window(config):
     return _ssb.request_set_dim_window(config)
 

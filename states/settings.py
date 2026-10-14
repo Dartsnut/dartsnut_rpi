@@ -1,5 +1,6 @@
 """Settings state: device info, controls, Bluetooth QR, and reset."""
 import json
+import logging
 import os
 import subprocess
 import time
@@ -35,6 +36,8 @@ except ImportError:
 
     def get_supabase_rest_probe_ok():
         return False
+
+_log = logging.getLogger(__name__)
 
 SUPABASE_LATENCY_WARN_MS = 600
 
@@ -260,6 +263,8 @@ class SettingsState(BaseState):
         self._display_selected_index = 0
         self._calibration = None
         self._calibration_notice = ""
+        self._reset_request_ref = None
+        self._reset_request_failed = False
 
     def name(self) -> str:
         return "settings"
@@ -291,7 +296,11 @@ class SettingsState(BaseState):
             self._refresh_bluetooth_qr(ctx)
             settings_image = self._render_bluetooth_qr_overlay(ctx, settings_image)
         elif self._overlay_mode == _OVERLAY_RESET_CONFIRM:
-            settings_image = self._render_reset_overlay(ctx, settings_image)
+            self._consume_reset_request_result(ctx)
+            if self._overlay_mode == _OVERLAY_RESET_CONFIRM:
+                settings_image = self._render_reset_overlay(ctx, settings_image)
+            else:
+                settings_image = self._render_settings(ctx)
         elif self._overlay_mode == _OVERLAY_WIFI_FORGET_CONFIRM:
             settings_image = self._render_wifi_forget_overlay(ctx, settings_image)
         elif self._overlay_mode == _OVERLAY_CALIBRATION_WARNING:
@@ -966,29 +975,69 @@ class SettingsState(BaseState):
             )
         return image
 
-    @staticmethod
-    def _render_reset_overlay(ctx, image):
+    def _reset_request_in_flight(self) -> bool:
+        """True while the remote reset call is queued and unanswered."""
+        return self._reset_request_ref is not None and not self._reset_request_failed
+
+    def _close_reset_overlay(self) -> None:
+        self._overlay_mode = None
+        self._reset_request_ref = None
+        self._reset_request_failed = False
+
+    def _start_remote_reset(self, ctx) -> None:
+        """Issue the remote reset and remember how to watch its outcome.
+
+        An empty ref means the call could not even be queued (no bridge, no
+        engine); with no local fallback left that is a failure like any other,
+        so the overlay stays open rather than closing as if it had worked.
+        """
+        resolver = getattr(ctx, "reset_device", None)
+        ref = ""
+        if resolver is not None:
+            try:
+                ref = str(resolver() or "")
+            except Exception as e:
+                _log.warning("settings: reset request failed: %s", e)
+                ref = ""
+        self._reset_request_ref = ref or None
+        self._reset_request_failed = not ref
+
+    def _consume_reset_request_result(self, ctx) -> None:
+        """Close the overlay once the call is acknowledged; keep it open on failure."""
+        if self._reset_request_ref is None:
+            return
+        reader = getattr(ctx, "reset_ref_status", None)
+        status = None
+        if reader is not None:
+            try:
+                status = reader(self._reset_request_ref)
+            except Exception as e:
+                _log.warning("settings: reset status lookup failed: %s", e)
+                status = None
+        if status == "acked":
+            self._close_reset_overlay()
+        elif status == "error":
+            self._reset_request_failed = True
+
+    def _render_reset_overlay(self, ctx, image):
         settings_rgba = image.convert("RGBA")
         overlay = Image.new("RGBA", (128, 160), (0, 0, 0, 180))
         settings_rgba.paste(overlay, (0, 0), overlay)
         draw = ImageDraw.Draw(settings_rgba)
-        line1 = "Reset device?"
-        line2 = "A: Confirm  B: Cancel"
-        bbox1 = draw.textbbox((0, 0), line1, font=ctx.assets.font24)
-        bbox2 = draw.textbbox((0, 0), line2, font=ctx.assets.font_6x8)
-        y1 = 64 - (bbox1[3] - bbox1[1]) - 4
-        draw.text(
-            ((128 - (bbox1[2] - bbox1[0])) / 2, y1),
-            line1,
-            fill="white",
-            font=ctx.assets.font24,
-        )
-        draw.text(
-            ((128 - (bbox2[2] - bbox2[0])) / 2, 76),
-            line2,
-            fill="white",
-            font=ctx.assets.font_6x8,
-        )
+        font = getattr(ctx.assets, "system_font10", ctx.assets.font_6x8)
+        if self._reset_request_failed:
+            self._draw_centered_system_text(draw, "Reset failed", 48, font, (255, 80, 80))
+            self._draw_centered_system_text(
+                draw, "A: Retry  B: Close", 76, font, (180, 180, 180)
+            )
+        elif self._reset_request_in_flight():
+            self._draw_centered_system_text(draw, "Resetting...", 48, font, "white")
+            self._draw_activity_icon(draw, 64, 76)
+        else:
+            self._draw_centered_system_text(draw, "Reset device?", 48, font, "white")
+            self._draw_centered_system_text(
+                draw, "A: Confirm  B: Cancel", 76, font, (180, 180, 180)
+            )
         return settings_rgba.convert("RGB")
 
     def _render_wifi_forget_overlay(self, ctx, image):
@@ -1346,12 +1395,13 @@ class SettingsState(BaseState):
             return
 
         if self._overlay_mode == _OVERLAY_RESET_CONFIRM:
-            if buttons.get("btn_a"):
-                if ctx.reset_device:
-                    ctx.reset_device()
-                self._overlay_mode = None
+            # The overlay is closed by the request's outcome, not by the press:
+            # a failed call leaves it open so the user can retry.
+            if buttons.get("btn_a") and not self._reset_request_in_flight():
+                self._start_remote_reset(ctx)
             elif buttons.get("btn_b") or buttons.get("btn_home"):
-                self._overlay_mode = None
+                if not self._reset_request_in_flight():
+                    self._close_reset_overlay()
             return
 
         if buttons.get("btn_home"):
@@ -1604,6 +1654,7 @@ class SettingsState(BaseState):
             buttons.get("btn_a")
             and ctx.setting_select_index == SETTINGS_RESET_DEVICE_INDEX
         ):
+            self._close_reset_overlay()
             self._overlay_mode = _OVERLAY_RESET_CONFIRM
         elif buttons.get("btn_left"):
             idx = ctx.setting_select_index

@@ -33,6 +33,8 @@ class RemoteSyncPort(Protocol):
 
     def request_device_reset(self) -> str: ...
 
+    def ref_status(self, ref: str) -> Optional[str]: ...
+
     def is_connected(self) -> bool: ...
 
     def set_connectivity_callback(
@@ -76,6 +78,10 @@ class NoOpRemoteSync:
         # No transport, so no ref to observe: an empty ref is the no-op's
         # equivalent of "nothing was queued".
         return ""
+
+    def ref_status(self, ref: str) -> Optional[str]:
+        # Nothing was ever queued here, so nothing can have an outcome.
+        return None
 
     def is_connected(self) -> bool:
         return False
@@ -124,6 +130,9 @@ class SupabaseRemoteSync:
 
     def request_device_reset(self) -> str:
         return _ssb.request_device_reset()
+
+    def ref_status(self, ref: str) -> Optional[str]:
+        return _ssb.reset_ref_status(ref)
 
     def is_connected(self) -> bool:
         return _ssb.is_supabase_connected()
