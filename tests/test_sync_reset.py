@@ -387,8 +387,6 @@ def _wire_device(tmp_path, monkeypatch):
         local_game_version_matches=lambda *_a: False,
         perform_update=lambda: {},
         get_version=lambda: {},
-        is_reset_in_progress=lambda: False,
-        on_reset_confirmed=lambda: None,
     )
 
     def _remove_local_game_folder(game_id: str) -> bool:

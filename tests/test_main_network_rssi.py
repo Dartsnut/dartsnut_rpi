@@ -82,7 +82,6 @@ def _run_loop(rssi_reading):
         ),
         "get_device_info": lambda: {},
         "_network_state_refresh_event": event,
-        "_is_reset_in_progress": lambda: False,
         "_log": SimpleNamespace(warning=lambda *_a: None),
     }
     loaded = _load(

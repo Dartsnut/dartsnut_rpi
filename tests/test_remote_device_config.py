@@ -12,8 +12,6 @@ from runtime.remote_device_config import (
     RemoteConfigRuntimeState,
     RemoteDeviceConfigApplier,
     RemoteDeviceConfigDependencies,
-    is_remote_reset_confirmed,
-    is_remote_reset_confirmation_source,
     note_local_game_transition,
     note_local_setting_change,
     parse_iso_ts,
@@ -21,7 +19,7 @@ from runtime.remote_device_config import (
 )
 
 
-# Parsing and reset-shape guards
+# Timestamp parsing
 def test_parse_iso_ts_accepts_z_suffix():
     dt = parse_iso_ts("2026-03-25T12:00:00Z")
     assert dt is not None
@@ -47,33 +45,6 @@ def test_should_accept_remote_playing_compares_offset_and_naive_timestamps():
     )
 
 
-def test_is_remote_reset_confirmed_requires_empty_network_and_dim_disabled():
-    assert is_remote_reset_confirmed(
-        {
-            "ip_address": "",
-            "ssid": "",
-            "pages": [],
-            "games": [],
-            "dim_window": {"dim_window_enabled": False},
-        }
-    )
-    assert not is_remote_reset_confirmed(
-        {
-            "ip_address": "1.2.3.4",
-            "ssid": "",
-            "pages": [],
-            "games": [],
-            "dim_window": {"dim_window_enabled": False},
-        }
-    )
-
-
-def test_is_remote_reset_confirmation_source_accepts_bridge_and_init_sources():
-    assert is_remote_reset_confirmation_source("supabase_bridge")
-    assert is_remote_reset_confirmation_source("supabase_bridge_init")
-    assert not is_remote_reset_confirmation_source("mobile_app")
-
-
 def _settings_applier(current_device_info):
     ctx = AppContext(
         display=MagicMock(),
@@ -96,8 +67,6 @@ def _settings_applier(current_device_info):
         local_game_version_matches=lambda *_a: False,
         perform_update=lambda: {},
         get_version=lambda: {},
-        is_reset_in_progress=lambda: False,
-        on_reset_confirmed=lambda: None,
     )
     return RemoteDeviceConfigApplier(deps, RemoteConfigRuntimeState()), service
 
@@ -126,8 +95,6 @@ def test_apply_legacy_brightness_normalizes_and_publishes_level():
         local_game_version_matches=lambda *_a: False,
         perform_update=lambda: {},
         get_version=lambda: {},
-        is_reset_in_progress=lambda: False,
-        on_reset_confirmed=lambda: None,
     )
 
     RemoteDeviceConfigApplier(deps, RemoteConfigRuntimeState()).apply(
@@ -189,48 +156,6 @@ def test_apply_rejects_stale_bridge_volume_during_local_edit_window():
     service.set_volume.assert_not_called()
 
 
-def test_apply_confirms_reset_only_for_expected_source():
-    ctx = AppContext(
-        display=MagicMock(),
-        assets=MagicMock(),
-        get_device_info=lambda: {},
-        set_brightness=lambda _b: None,
-        set_volume=lambda _v: None,
-    )
-    svc = MagicMock()
-    ble = MagicMock()
-    confirmations = {"count": 0}
-    deps = RemoteDeviceConfigDependencies(
-        app_ctx=ctx,
-        get_machine_state_service=lambda: svc,
-        bluetooth_scan_controller=ble,
-        publish_partial_state=lambda _p: None,
-        request_set_game_status=lambda *_a: None,
-        set_time_zone=lambda _tz: None,
-        term_game_process=lambda _g: None,
-        ensure_game_downloaded=lambda _gid, _ver: True,
-        cancel_game_download=lambda _gid: None,
-        local_game_version_matches=lambda *_a: False,
-        perform_update=lambda: {},
-        get_version=lambda: {},
-        is_reset_in_progress=lambda: True,
-        on_reset_confirmed=lambda: confirmations.__setitem__(
-            "count", confirmations["count"] + 1
-        ),
-    )
-    applier = RemoteDeviceConfigApplier(deps, RemoteConfigRuntimeState())
-    reset_payload = {
-        "ip_address": "",
-        "ssid": "",
-        "pages": [],
-        "games": [],
-        "dim_window": {"dim_window_enabled": False},
-    }
-    applier.apply({**reset_payload, "last_update_source": "mobile_app"})
-    applier.apply({**reset_payload, "last_update_source": "supabase_bridge_init"})
-    assert confirmations["count"] == 1
-
-
 # Non-game remote config application
 def test_apply_sets_reload_flag_when_app_source_pages_change(
     tmp_path, monkeypatch
@@ -265,8 +190,6 @@ def test_apply_sets_reload_flag_when_app_source_pages_change(
         local_game_version_matches=lambda *_a: False,
         perform_update=lambda: {},
         get_version=lambda: {},
-        is_reset_in_progress=lambda: False,
-        on_reset_confirmed=lambda: None,
     )
     applier = RemoteDeviceConfigApplier(deps, RemoteConfigRuntimeState())
     applier.apply(
@@ -306,8 +229,6 @@ def test_apply_app_source_pages_skips_reload_when_fingerprint_unchanged():
         local_game_version_matches=lambda *_a: False,
         perform_update=lambda: {},
         get_version=lambda: {},
-        is_reset_in_progress=lambda: False,
-        on_reset_confirmed=lambda: None,
     )
     applier = RemoteDeviceConfigApplier(deps, RemoteConfigRuntimeState())
 
@@ -352,8 +273,6 @@ def test_apply_sets_reload_flag_only_for_newer_remote_pages_update():
         local_game_version_matches=lambda *_a: False,
         perform_update=lambda: {},
         get_version=lambda: {},
-        is_reset_in_progress=lambda: False,
-        on_reset_confirmed=lambda: None,
     )
     applier = RemoteDeviceConfigApplier(deps, RemoteConfigRuntimeState())
 
@@ -407,8 +326,6 @@ def test_apply_sets_reload_flag_on_first_supabase_snapshot_without_pages_updated
         local_game_version_matches=lambda *_a: False,
         perform_update=lambda: {},
         get_version=lambda: {},
-        is_reset_in_progress=lambda: False,
-        on_reset_confirmed=lambda: None,
     )
     applier = RemoteDeviceConfigApplier(deps, RemoteConfigRuntimeState())
 
@@ -450,8 +367,6 @@ def test_apply_sets_reload_when_pages_updated_at_unchanged_but_pages_fingerprint
         local_game_version_matches=lambda *_a: False,
         perform_update=lambda: {},
         get_version=lambda: {},
-        is_reset_in_progress=lambda: False,
-        on_reset_confirmed=lambda: None,
     )
     applier = RemoteDeviceConfigApplier(deps, RemoteConfigRuntimeState())
 
@@ -531,8 +446,6 @@ def test_supabase_pages_skips_full_reload_in_widget_mode_when_soft_apply_succeed
         local_game_version_matches=lambda *_a: False,
         perform_update=lambda: {},
         get_version=lambda: {},
-        is_reset_in_progress=lambda: False,
-        on_reset_confirmed=lambda: None,
         try_soft_apply_remote_supabase_pages=try_soft_apply_remote_supabase_pages,
     )
     applier = RemoteDeviceConfigApplier(deps, RemoteConfigRuntimeState())
@@ -614,8 +527,6 @@ def test_supabase_pages_soft_apply_updates_active_widget_fields_and_restarts(
         local_game_version_matches=lambda *_a: False,
         perform_update=lambda: {},
         get_version=lambda: {},
-        is_reset_in_progress=lambda: False,
-        on_reset_confirmed=lambda: None,
         try_soft_apply_remote_supabase_pages=try_soft_apply_remote_supabase_pages,
     )
     applier = RemoteDeviceConfigApplier(deps, RemoteConfigRuntimeState())
@@ -699,8 +610,6 @@ def test_app_pages_soft_apply_updates_active_widget_fields_without_full_reload(
         local_game_version_matches=lambda *_a: False,
         perform_update=lambda: {},
         get_version=lambda: {},
-        is_reset_in_progress=lambda: False,
-        on_reset_confirmed=lambda: None,
         try_soft_apply_remote_supabase_pages=try_soft_apply_remote_supabase_pages,
     )
     applier = RemoteDeviceConfigApplier(deps, RemoteConfigRuntimeState())
@@ -753,8 +662,6 @@ def test_apply_triggers_bluetooth_scan_when_requested():
         local_game_version_matches=lambda *_a: False,
         perform_update=lambda: {},
         get_version=lambda: {},
-        is_reset_in_progress=lambda: False,
-        on_reset_confirmed=lambda: None,
     )
     applier = RemoteDeviceConfigApplier(deps, RemoteConfigRuntimeState())
     applier.apply({"bluetooth": {"is_scan": True}})
@@ -786,8 +693,6 @@ def test_apply_is_scan_without_controllers_key_does_not_unpair():
         local_game_version_matches=lambda *_a: False,
         perform_update=lambda: {},
         get_version=lambda: {},
-        is_reset_in_progress=lambda: False,
-        on_reset_confirmed=lambda: None,
         disconnect_and_unpair_device=disconnect,
     )
     rt = RemoteConfigRuntimeState()
@@ -822,8 +727,6 @@ def test_apply_calls_apply_explicit_remote_lists_before_starting_scan():
         local_game_version_matches=lambda *_a: False,
         perform_update=lambda: {},
         get_version=lambda: {},
-        is_reset_in_progress=lambda: False,
-        on_reset_confirmed=lambda: None,
     )
     applier = RemoteDeviceConfigApplier(deps, RemoteConfigRuntimeState())
     cfg = {"bluetooth": {"controllers": [], "is_scan": True}}
@@ -858,8 +761,6 @@ def test_apply_skips_unpair_while_scan_in_progress():
         local_game_version_matches=lambda *_a: False,
         perform_update=lambda: {},
         get_version=lambda: {},
-        is_reset_in_progress=lambda: False,
-        on_reset_confirmed=lambda: None,
         disconnect_and_unpair_device=disconnect,
     )
     rt = RemoteConfigRuntimeState()
@@ -892,8 +793,6 @@ def test_apply_syncs_connected_controllers_when_remote_list_is_nonempty():
         local_game_version_matches=lambda *_a: False,
         perform_update=lambda: {},
         get_version=lambda: {},
-        is_reset_in_progress=lambda: False,
-        on_reset_confirmed=lambda: None,
     )
     applier = RemoteDeviceConfigApplier(deps, RemoteConfigRuntimeState())
     cfg = {
@@ -932,8 +831,6 @@ def test_apply_updates_brightness_via_service():
         local_game_version_matches=lambda *_a: False,
         perform_update=lambda: {},
         get_version=lambda: {},
-        is_reset_in_progress=lambda: False,
-        on_reset_confirmed=lambda: None,
     )
     applier = RemoteDeviceConfigApplier(deps, RemoteConfigRuntimeState())
     applier.apply({"brightness": 7})
@@ -963,8 +860,6 @@ def test_apply_bluetooth_connecting_rows_trigger_connect_for_both_lists():
         local_game_version_matches=lambda *_a: False,
         perform_update=lambda: {},
         get_version=lambda: {},
-        is_reset_in_progress=lambda: False,
-        on_reset_confirmed=lambda: None,
     )
     applier = RemoteDeviceConfigApplier(deps, RemoteConfigRuntimeState())
     applier.apply(
@@ -1004,8 +899,6 @@ def test_apply_bluetooth_removed_controller_calls_unpair():
         local_game_version_matches=lambda *_a: False,
         perform_update=lambda: {},
         get_version=lambda: {},
-        is_reset_in_progress=lambda: False,
-        on_reset_confirmed=lambda: None,
     )
     runtime = RemoteConfigRuntimeState()
     applier = RemoteDeviceConfigApplier(deps, runtime)
@@ -1081,8 +974,6 @@ def test_apply_game_playing_requests_launch():
         local_game_version_matches=lambda *_a: False,
         perform_update=lambda: {},
         get_version=lambda: {},
-        is_reset_in_progress=lambda: False,
-        on_reset_confirmed=lambda: None,
     )
     rt = RemoteConfigRuntimeState()
     rt.startup_settlement_completed = True
@@ -1121,8 +1012,6 @@ def test_apply_game_playing_switches_running_game_then_launches_new():
         local_game_version_matches=lambda *_a: False,
         perform_update=lambda: {},
         get_version=lambda: {},
-        is_reset_in_progress=lambda: False,
-        on_reset_confirmed=lambda: None,
     )
     rt = RemoteConfigRuntimeState()
     rt.startup_settlement_completed = True
@@ -1161,8 +1050,6 @@ def test_apply_with_games_list_sets_reload_game_menu():
         local_game_version_matches=lambda *_a: False,
         perform_update=lambda: {},
         get_version=lambda: {},
-        is_reset_in_progress=lambda: False,
-        on_reset_confirmed=lambda: None,
     )
     rt = RemoteConfigRuntimeState()
     rt.startup_settlement_completed = True
@@ -1189,8 +1076,6 @@ def test_apply_with_empty_games_list_sets_reload_game_menu():
         local_game_version_matches=lambda *_a: False,
         perform_update=lambda: {},
         get_version=lambda: {},
-        is_reset_in_progress=lambda: False,
-        on_reset_confirmed=lambda: None,
     )
     rt = RemoteConfigRuntimeState()
     rt.startup_settlement_completed = True
@@ -1220,8 +1105,6 @@ def test_apply_games_snapshot_deletes_local_games_missing_from_remote(
         local_game_version_matches=lambda *_a: False,
         perform_update=lambda: {},
         get_version=lambda: {},
-        is_reset_in_progress=lambda: False,
-        on_reset_confirmed=lambda: None,
         remove_local_game_folder=gl.remove_local_game_folder,
     )
     rt = RemoteConfigRuntimeState()
@@ -1254,8 +1137,6 @@ def test_apply_empty_games_deletes_all_local_game_folders(monkeypatch, tmp_path)
         local_game_version_matches=lambda *_a: False,
         perform_update=lambda: {},
         get_version=lambda: {},
-        is_reset_in_progress=lambda: False,
-        on_reset_confirmed=lambda: None,
         remove_local_game_folder=gl.remove_local_game_folder,
     )
     rt = RemoteConfigRuntimeState()
@@ -1289,8 +1170,6 @@ def test_apply_malformed_games_snapshot_does_not_delete_local_games(
         local_game_version_matches=lambda *_a: False,
         perform_update=lambda: {},
         get_version=lambda: {},
-        is_reset_in_progress=lambda: False,
-        on_reset_confirmed=lambda: None,
         remove_local_game_folder=gl.remove_local_game_folder,
     )
     rt = RemoteConfigRuntimeState()
@@ -1325,8 +1204,6 @@ def test_apply_removed_running_game_terminates_and_deletes_folder(
         local_game_version_matches=lambda *_a: False,
         perform_update=lambda: {},
         get_version=lambda: {},
-        is_reset_in_progress=lambda: False,
-        on_reset_confirmed=lambda: None,
         remove_local_game_folder=gl.remove_local_game_folder,
     )
     rt = RemoteConfigRuntimeState()
@@ -1362,8 +1239,6 @@ def test_apply_removed_downloading_game_cancels_and_deletes_folder(
         local_game_version_matches=lambda *_a: False,
         perform_update=lambda: {},
         get_version=lambda: {},
-        is_reset_in_progress=lambda: False,
-        on_reset_confirmed=lambda: None,
         remove_local_game_folder=gl.remove_local_game_folder,
     )
     rt = RemoteConfigRuntimeState()
@@ -1398,8 +1273,6 @@ def test_gate_reconciles_local_folders_without_processing_game_commands(
         local_game_version_matches=lambda *_a: False,
         perform_update=lambda: {},
         get_version=lambda: {},
-        is_reset_in_progress=lambda: False,
-        on_reset_confirmed=lambda: None,
         remove_local_game_folder=gl.remove_local_game_folder,
     )
     rt = RemoteConfigRuntimeState()
@@ -1431,8 +1304,6 @@ def test_apply_without_games_key_leaves_reload_game_menu_unchanged():
         local_game_version_matches=lambda *_a: False,
         perform_update=lambda: {},
         get_version=lambda: {},
-        is_reset_in_progress=lambda: False,
-        on_reset_confirmed=lambda: None,
     )
     applier = RemoteDeviceConfigApplier(deps, RemoteConfigRuntimeState())
     applier.apply({"brightness": 50})
@@ -1454,8 +1325,6 @@ def _gate_deps(game_ctx, svc, ble, publish=None, ensure=None):
         local_game_version_matches=lambda *_a: False,
         perform_update=lambda: {},
         get_version=lambda: {},
-        is_reset_in_progress=lambda: False,
-        on_reset_confirmed=lambda: None,
     )
 
 
@@ -1514,8 +1383,6 @@ def test_gate_reconciles_stuck_downloading_when_local_matches():
         local_game_version_matches=lambda gid, ver: gid == "g1" and ver == "2.0.0",
         perform_update=lambda: {},
         get_version=lambda: {},
-        is_reset_in_progress=lambda: False,
-        on_reset_confirmed=lambda: None,
     )
     rt = RemoteConfigRuntimeState()
     rt.awaiting_games_ready_confirmation = True
@@ -1619,8 +1486,6 @@ def test_startup_recovers_missing_ready_games_by_scheduling_download(tmp_path, m
         local_game_version_matches=lambda *_a: False,
         perform_update=lambda: {},
         get_version=lambda: {},
-        is_reset_in_progress=lambda: False,
-        on_reset_confirmed=lambda: None,
     )
     rt = RemoteConfigRuntimeState()
     rt.startup_settlement_completed = True
@@ -1661,8 +1526,6 @@ def test_startup_missing_ready_recovery_runs_only_once(tmp_path, monkeypatch):
         local_game_version_matches=lambda *_a: False,
         perform_update=lambda: {},
         get_version=lambda: {},
-        is_reset_in_progress=lambda: False,
-        on_reset_confirmed=lambda: None,
     )
     rt = RemoteConfigRuntimeState()
     rt.startup_settlement_completed = True
@@ -1708,8 +1571,6 @@ def test_startup_missing_ready_recovery_retries_after_failed_download(
         local_game_version_matches=lambda *_a: False,
         perform_update=lambda: {},
         get_version=lambda: {},
-        is_reset_in_progress=lambda: False,
-        on_reset_confirmed=lambda: None,
     )
     rt = RemoteConfigRuntimeState()
     rt.startup_settlement_completed = True
@@ -1834,8 +1695,6 @@ def test_startup_missing_ready_recovery_runs_on_gate_confirmation_snapshot(
         local_game_version_matches=lambda *_a: False,
         perform_update=lambda: {},
         get_version=lambda: {},
-        is_reset_in_progress=lambda: False,
-        on_reset_confirmed=lambda: None,
     )
     rt = RemoteConfigRuntimeState()
     rt.awaiting_games_ready_confirmation = True
@@ -1887,8 +1746,6 @@ def test_startup_missing_ready_recovery_confirms_when_timestamps_missing(
         local_game_version_matches=lambda *_a: False,
         perform_update=lambda: {},
         get_version=lambda: {},
-        is_reset_in_progress=lambda: False,
-        on_reset_confirmed=lambda: None,
     )
     rt = RemoteConfigRuntimeState()
     rt.awaiting_games_ready_confirmation = True
@@ -1932,8 +1789,6 @@ def _playing_guard_applier(tmp_path, monkeypatch):
         local_game_version_matches=lambda *_a: False,
         perform_update=lambda: {},
         get_version=lambda: {},
-        is_reset_in_progress=lambda: False,
-        on_reset_confirmed=lambda: None,
     )
     rt = RemoteConfigRuntimeState()
     rt.startup_settlement_completed = True
@@ -2107,51 +1962,6 @@ def test_should_accept_remote_playing_requires_strictly_newer_than_local():
     assert should_accept_remote_playing_command(
         rt, "g1", parse_iso_ts("2026-05-29T10:00:01"), source="app"
     )
-
-
-def test_monotonic_guard_does_not_block_reset_confirmation():
-    ctx = AppContext(
-        display=MagicMock(),
-        assets=MagicMock(),
-        get_device_info=lambda: {},
-        set_brightness=lambda _b: None,
-        set_volume=lambda _v: None,
-    )
-    svc = MagicMock()
-    ble = MagicMock()
-    confirmations = {"count": 0}
-    deps = RemoteDeviceConfigDependencies(
-        app_ctx=ctx,
-        get_machine_state_service=lambda: svc,
-        bluetooth_scan_controller=ble,
-        publish_partial_state=lambda _p: None,
-        request_set_game_status=lambda *_a: None,
-        set_time_zone=lambda _tz: None,
-        term_game_process=lambda _g: None,
-        ensure_game_downloaded=lambda _gid, _ver: True,
-        cancel_game_download=lambda _gid: None,
-        local_game_version_matches=lambda *_a: False,
-        perform_update=lambda: {},
-        get_version=lambda: {},
-        is_reset_in_progress=lambda: True,
-        on_reset_confirmed=lambda: confirmations.__setitem__(
-            "count", confirmations["count"] + 1
-        ),
-    )
-    rt = RemoteConfigRuntimeState()
-    note_local_game_transition(rt, "g1", "ready", at=parse_iso_ts("2026-05-29T12:00:00"))
-    applier = RemoteDeviceConfigApplier(deps, rt)
-    reset_payload = {
-        "ip_address": "",
-        "ssid": "",
-        "pages": [],
-        "games": [],
-        "dim_window": {"dim_window_enabled": False},
-        "updated_at": "2026-05-28T10:00:00",
-        "last_update_source": "supabase_bridge",
-    }
-    applier.apply(reset_payload)
-    assert confirmations["count"] == 1
 
 
 def test_gate_settlement_still_ignores_playing_commands(tmp_path, monkeypatch):

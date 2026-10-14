@@ -299,7 +299,6 @@ def remote_config_harness(
         "cancel_download_calls": [],
         "ensure_download_result": True,
         "all_ready_requests": 0,
-        "reset_confirmed": False,
         "remove_local_game_calls": [],
         "tz": None,
         "term_calls": 0,
@@ -352,8 +351,6 @@ def remote_config_harness(
         remove_local_game_folder=_remove_local_game,
         perform_update=lambda: {"error": False},
         get_version=lambda: {"error": False, "version": "9.9.9"},
-        is_reset_in_progress=lambda: False,
-        on_reset_confirmed=lambda: events.__setitem__("reset_confirmed", True),
     )
     runtime = RemoteConfigRuntimeState(startup_firmware_version="1.0.0")
     applier = RemoteDeviceConfigApplier(deps, runtime)

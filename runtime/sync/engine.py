@@ -118,6 +118,17 @@ class SyncEngine:
             return ""
         return self.outbox.enqueue({}, source=None, kind=KIND_RESET)
 
+    def ref_status(self, ref: str) -> Optional[str]:
+        """Transport outcome of a queued ref, or None when nothing can answer.
+
+        "pending" until the transport reports anything, then "acked" or
+        "error". "" and a ref this engine never queued both read as None: there
+        is no outbox attached, or no such write, so no caller can watch it.
+        """
+        if self.outbox is None:
+            return None
+        return self.outbox.ref_status(ref)
+
     def _dispatch(
         self,
         accepted: list,

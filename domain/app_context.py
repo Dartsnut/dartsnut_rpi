@@ -80,7 +80,11 @@ class AppContext:
         self.term_game_process: Optional[Callable[[Any], Any]] = None
         self.start_game_process: Optional[Callable[[str], Any]] = None
         self.term_widget_processes: Optional[Callable[[Any], None]] = None
-        self.reset_device: Optional[Callable[[], None]] = None
+        # Issues the remote reset; returns its outbox ref ("" when it could not
+        # even be queued). The Settings overlay watches reset_ref_status for
+        # that ref's outcome: the local wipe this used to perform is gone.
+        self.reset_device: Optional[Callable[[], str]] = None
+        self.reset_ref_status: Optional[Callable[[str], Optional[str]]] = None
         self.set_game_status: Optional[Callable[[str, str], None]] = None
         # Local emulator session. Display loop consults this before production UI.
         self.sideload_manager: Any = None
