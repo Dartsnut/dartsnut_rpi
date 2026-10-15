@@ -632,7 +632,7 @@ Gate:
 - [ ] firmware update
 - [ ] interrupted-update repair
 - [ ] rollback
-- [ ] reset and Wi-Fi forget confirmation
+- [ ] reset (remote-only, via the server-side reset function) and standalone Wi-Fi forget
 - [ ] logs and diagnostics
 - [ ] power-loss recovery
 

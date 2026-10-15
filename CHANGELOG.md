@@ -13,8 +13,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - fix: stop leaking D-Bus signal receivers on every BLE MAC lookup, which made the device progressively laggier with uptime
 - fix: keep the sync engine that owns the outbox when a bridge is already running, so device state publishes (including the new `state.rssi`) are no longer dropped silently
 
+### Changed
+- feat: reset the device through a dedicated server-side `reset_remote_device` RPC instead of publishing a reset-shaped patch, so the device asks for a reset over the sync socket and polls the returned outbox ref for the outcome
+- feat: remove the local reset sequence — the factory-field wipe, the apps-directory clear, the user-data reset, the API token deletion, and the Wi-Fi forget are no longer part of a reset
+
 ### Added
 - feat: publish the associated Wi-Fi RSSI as `state.rssi` (dBm) alongside `ssid`/`ip_address` in the remote device row
+
+### Documentation
+- docs: describe the device reset in `docs/supabase-sync.md` as a remote-only server-side operation, add the `reset_device` socket kind to the message-kind table, and drop the removed reset-confirmation handshake from the sync docs and the bridge README
 
 
 ## [1.0.25] - 2026-01-27

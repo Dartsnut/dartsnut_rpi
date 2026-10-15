@@ -52,7 +52,7 @@ Do not commit real credential values into source files or documentation.
 
 - Inbound config is driven by Supabase Realtime `postgres_changes` on `public.remote_devices`.
 - The subscription is device-scoped via `device_id=eq.<BLE_MAC_UPPER>`.
-- Bridge echoes with matching identity are filtered; game, reset-confirmation, and identity-mismatch snapshots still reach Python reconciliation.
+- Bridge echoes with matching identity are filtered; game-state and identity-mismatch snapshots still reach Python reconciliation. A reset row is written under the `supabase_bridge_init` source, which the filter never drops, so it always reaches Python.
 
 ## Watchdog Tasks
 

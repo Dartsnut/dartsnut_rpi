@@ -238,12 +238,41 @@ def _open_controllers(ctx, state):
 
 
 class _Ctx:
+    """Stub app context.
+
+    `reset_device` and `reset_ref_status` mirror the two calls the real reset
+    seam exposes: the request hands back an outbox ref and the status reader
+    reports that ref's transport outcome. `reset_status` drives what the
+    reader returns, so a test can put the request in flight, acknowledge it,
+    or fail it.
+    """
+
     def __init__(self):
         self.transitions = []
         self.setting_select_index = 3
         self._device_info = {"brightness": "9", "volume": "90", "model": "PixelDart"}
         self.reset_called = 0
+        # What the next reset_device() call returns; "" models a call that
+        # could not be queued at all.
+        self.reset_ref = "ref-1"
+        # Outcome the status reader reports for the last ref.
+        self.reset_status = "pending"
+        self.reset_status_calls = []
         self.brightness_calls = []
+        # Local-reset side effects the removed sequence used to perform. They
+        # exist only so a test can assert the reset path never reaches them.
+        self.local_reset_effects = []
+        self.reset_device_to_factory_fields = lambda: self.local_reset_effects.append(
+            "factory_fields"
+        )
+        self.clear_apps_directory_contents = lambda: self.local_reset_effects.append(
+            "apps_directory"
+        )
+        self.reset_user_data_file = lambda: self.local_reset_effects.append("user_data")
+        self.delete_api_token_file = lambda: self.local_reset_effects.append(
+            "api_token"
+        )
+        self.forget_wifi = lambda: self.local_reset_effects.append("wifi_forget")
         self.volume_calls = []
         self.display = _Display()
         self.bluetooth_controller = _BluetoothController()
@@ -266,6 +295,13 @@ class _Ctx:
 
     def reset_device(self):
         self.reset_called += 1
+        return self.reset_ref
+
+    def reset_ref_status(self, ref):
+        self.reset_status_calls.append(ref)
+        if not ref:
+            return None
+        return self.reset_status
 
     def set_brightness(self, raw_brightness):
         self.brightness_calls.append(raw_brightness)
@@ -274,25 +310,132 @@ class _Ctx:
         self.volume_calls.append(raw_volume)
 
 
-def test_settings_confirm_overlay_btn_a_resets_and_clears():
+def _open_reset_overlay(ctx, state):
+    ctx.setting_select_index = 6
+    state.handle_input(ctx, {"btn_a": True})
+
+
+def test_settings_confirm_overlay_btn_a_issues_the_remote_reset():
     ctx = _Ctx()
     state = SettingsState()
-    ctx.setting_select_index = 6
-
-    state.handle_input(ctx, {"btn_a": True})
+    _open_reset_overlay(ctx, state)
     assert state.consumes_btn_b_for_overlay(ctx) is True
 
     state.handle_input(ctx, {"btn_a": True})
+
     assert ctx.reset_called == 1
+
+
+def test_reset_request_does_not_perform_a_local_reset():
+    """The local wipe is gone, so no local helper may be reached from here."""
+    ctx = _Ctx()
+    state = SettingsState()
+    _open_reset_overlay(ctx, state)
+
+    state.handle_input(ctx, {"btn_a": True})
+    state.update(ctx)
+
+    # The only thing the overlay does locally is ask the remote side, and the
+    # only outcome it watches is that request's own ref.
+    assert ctx.reset_called == 1
+    assert ctx.reset_status_calls == ["ref-1"]
+    # Regression guard for the absence criteria: the reset path no longer
+    # reaches the Wi-Fi forget, the apps clearing, the factory-field reset,
+    # the user-data reset, or the API token deletion. The recorders above are
+    # live callables, so a re-introduced call would show up here.
+    assert ctx.local_reset_effects == []
+
+
+def test_settings_reset_overlay_stays_open_while_pending():
+    ctx = _Ctx()
+    state = SettingsState()
+    ctx.reset_status = "pending"
+    _open_reset_overlay(ctx, state)
+
+    state.handle_input(ctx, {"btn_a": True})
+    state.update(ctx)
+
+    assert ctx.reset_called == 1
+    assert state.consumes_btn_b_for_overlay(ctx) is True
+
+
+def test_settings_reset_overlay_closes_on_acknowledgement():
+    ctx = _Ctx()
+    state = SettingsState()
+    ctx.reset_status = "pending"
+    _open_reset_overlay(ctx, state)
+    state.handle_input(ctx, {"btn_a": True})
+    assert state.consumes_btn_b_for_overlay(ctx) is True
+
+    ctx.reset_status = "acked"
+    state.update(ctx)
+
     assert state.consumes_btn_b_for_overlay(ctx) is False
+
+
+def test_settings_reset_overlay_stays_open_and_reports_failure():
+    ctx = _Ctx()
+    state = SettingsState()
+    ctx.reset_status = "pending"
+    _open_reset_overlay(ctx, state)
+    state.handle_input(ctx, {"btn_a": True})
+
+    ctx.reset_status = "error"
+    state.update(ctx)
+
+    assert state.consumes_btn_b_for_overlay(ctx) is True
+    assert state._reset_request_failed is True
+
+
+def test_settings_reset_overlay_retries_after_failure():
+    ctx = _Ctx()
+    state = SettingsState()
+    ctx.reset_status = "pending"
+    _open_reset_overlay(ctx, state)
+    state.handle_input(ctx, {"btn_a": True})
+    ctx.reset_status = "error"
+    state.update(ctx)
+
+    ctx.reset_ref = "ref-2"
+    ctx.reset_status = "pending"
+    state.handle_input(ctx, {"btn_a": True})
+    assert ctx.reset_called == 2
+
+    ctx.reset_status = "acked"
+    state.update(ctx)
+    assert state.consumes_btn_b_for_overlay(ctx) is False
+
+
+def test_settings_reset_overlay_stays_open_when_the_call_cannot_be_queued():
+    """An unqueueable call is a failure: with no local fallback, closing would lie."""
+    ctx = _Ctx()
+    state = SettingsState()
+    ctx.reset_ref = ""
+    _open_reset_overlay(ctx, state)
+
+    state.handle_input(ctx, {"btn_a": True})
+    state.update(ctx)
+
+    assert ctx.reset_called == 1
+    assert state.consumes_btn_b_for_overlay(ctx) is True
+
+
+def test_settings_reset_overlay_cannot_be_cancelled_mid_flight():
+    ctx = _Ctx()
+    state = SettingsState()
+    ctx.reset_status = "pending"
+    _open_reset_overlay(ctx, state)
+    state.handle_input(ctx, {"btn_a": True})
+
+    state.handle_input(ctx, {"btn_b": True})
+
+    assert state.consumes_btn_b_for_overlay(ctx) is True
 
 
 def test_settings_confirm_overlay_btn_b_or_home_cancels_without_reset():
     ctx = _Ctx()
     state = SettingsState()
-    ctx.setting_select_index = 6
-
-    state.handle_input(ctx, {"btn_a": True})
+    _open_reset_overlay(ctx, state)
     assert state.consumes_btn_b_for_overlay(ctx) is True
 
     state.handle_input(ctx, {"btn_b": True})

@@ -455,37 +455,69 @@ def test_load_device_json_reads_device_json(tmp_path, monkeypatch):
     assert ssb._load_device_json() == {"id": "11:22:33:44:55:66", "name": "Lab"}
 
 
-def test_request_device_reset_state_includes_device_info_from_file(monkeypatch, tmp_path):
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(ssb, "resolve_pixeldarts_hardware_version", lambda: "")
-    monkeypatch.setattr(ssb, "resolve_device_model", lambda: "PixelDart")
-    monkeypatch.setattr(ssb.device_json_identity, "load_boot_serial", lambda: "S1")
-    with open(tmp_path / "device.json", "w", encoding="utf-8") as f:
-        json.dump(
-            {
-                "id": "AA:BB:CC:DD:EE:FF",
-                "serial": "S1",
-                "model": "PixelDart",
-                "name": "Den",
-            },
-            f,
-        )
-    captured = []
-    captured_source = []
-    monkeypatch.setattr(
-        ssb,
-        "publish_device_state_update",
-        lambda p, source=None: (captured.append(p), captured_source.append(source)),
+def test_sync_client_send_reset_writes_reset_device_frame():
+    """The reset frame carries the reset kind and no caller-supplied payload."""
+    engine = __import__(
+        "runtime.sync.engine", fromlist=["SyncEngine"]
+    ).SyncEngine(
+        on_apply_config=lambda _cfg: None,
+        merge_on_first_connect=lambda cfg: cfg,
+        normalize_config=ssb._normalize_config_payload,
+        remember_remote_game_ids=lambda _cfg: None,
     )
-    ssb.request_device_reset_state()
-    assert len(captured) == 1
-    assert captured_source == ["supabase_bridge_init"]
-    assert captured[0]["device_info"] == {
-        "id": "AA:BB:CC:DD:EE:FF",
-        "sn": "S1",
-        "model": "PixelDart",
-        "name": "Den",
-    }
+    client = ssb._SyncClient(
+        socket_path="/tmp/unused.sock",
+        reload_config=lambda: None,
+        on_config_updated=lambda _cfg: None,
+        initial_state={},
+        sync_engine=engine,
+    )
+
+    class _Conn:
+        def __init__(self):
+            self.writes = []
+
+        def sendall(self, data):
+            self.writes.append(data)
+
+    conn = _Conn()
+    client._conn = conn
+    assert client.send_reset("reset-ref-1") is True
+
+    sent = json.loads(conn.writes[0].decode("utf-8").strip())
+    assert sent["kind"] == "reset_device"
+    assert sent["ref"] == "reset-ref-1"
+    assert sent["payload"] == {}
+    assert "games" not in sent["payload"]
+
+
+def test_request_device_reset_returns_outbox_ref_and_enqueues_reset_kind(monkeypatch):
+    """The bridge-level entry point returns a ref the caller can observe."""
+    enqueued = []
+
+    class _Outbox:
+        def enqueue(self, patch, *, full=False, source=None, kind="patch"):
+            enqueued.append((patch, full, source, kind))
+            return "ref-42"
+
+    engine = ssb.SyncEngine(
+        on_apply_config=lambda _cfg: None,
+        merge_on_first_connect=lambda cfg: cfg,
+        normalize_config=ssb._normalize_config_payload,
+        remember_remote_game_ids=lambda _cfg: None,
+    )
+    engine.attach_outbox(_Outbox())
+    monkeypatch.setattr(ssb, "_sync_engine", engine)
+
+    ref = ssb.request_device_reset()
+
+    assert ref == "ref-42"
+    assert enqueued == [({}, False, None, "reset_device")]
+
+
+def test_request_device_reset_without_engine_returns_empty_ref(monkeypatch):
+    monkeypatch.setattr(ssb, "_sync_engine", None)
+    assert ssb.request_device_reset() == ""
 
 
 def test_sync_client_send_state_includes_source_when_present():

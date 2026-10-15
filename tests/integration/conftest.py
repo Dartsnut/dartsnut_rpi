@@ -14,6 +14,7 @@ from runtime.remote_device_config import (
     RemoteDeviceConfigApplier,
     RemoteDeviceConfigDependencies,
 )
+from runtime.sync.outcomes import OUTCOME_ACKED, OUTCOME_PENDING
 from runtime.websocket_actions import handle_action_message
 from runtime.websocket_ports import (
     BluetoothOpsPort,
@@ -62,6 +63,8 @@ class FakeMachineStateService:
 @dataclass
 class FakeRemoteSync:
     published: list[dict[str, Any]] = field(default_factory=list)
+    reset_calls: int = 0
+    pending_refs: list[str] = field(default_factory=list)
     connectivity_callback: Callable[[bool], None] | None = None
     _reload_config: Callable[[], None] | None = None
     _on_config_updated: Callable[[dict[str, Any]], None] | None = None
@@ -75,16 +78,24 @@ class FakeRemoteSync:
     def request_set_all_games_ready(self) -> None:
         self.published.append({"games_reset": True})
 
-    def request_device_reset_state(self) -> None:
-        self.published.append(
-            {
-                "ip_address": "",
-                "ssid": "",
-                "pages": [],
-                "games": [],
-                "dim_window": {"dim_window_enabled": False},
-            }
-        )
+    def request_device_reset(self) -> str:
+        # Records the call and hands back a ref the caller can watch, exactly as
+        # the real port does. No payload: a reset is a command, not a patch.
+        self.reset_calls += 1
+        ref = f"fake-reset-{self.reset_calls}"
+        self.pending_refs.append(ref)
+        return ref
+
+    def ack(self, ref: str) -> None:
+        if ref in self.pending_refs:
+            self.pending_refs.remove(ref)
+
+    def ref_status(self, ref: str) -> str | None:
+        if ref in self.pending_refs:
+            return OUTCOME_PENDING
+        if self.reset_calls and ref.startswith("fake-reset-"):
+            return OUTCOME_ACKED
+        return None
 
     def is_connected(self) -> bool:
         return True
@@ -97,6 +108,7 @@ class FakeRemoteSync:
         device_info: dict[str, Any],
         reload_config: Callable[[], None],
         on_config_updated: Callable[[dict[str, Any]], None],
+        on_game_ready: Callable[[Any], None] | None = None,
     ) -> None:
         self._reload_config = reload_config
         self._on_config_updated = on_config_updated
@@ -106,11 +118,19 @@ class FakeRemoteSync:
         device_info: dict[str, Any],
         reload_config: Callable[[], None],
         on_config_updated: Callable[[dict[str, Any]], None],
+        on_game_ready: Callable[[Any], None] | None = None,
     ) -> None:
-        self.start_sync_if_available(device_info, reload_config, on_config_updated)
+        self.start_sync_if_available(
+            device_info, reload_config, on_config_updated, on_game_ready
+        )
 
     def is_bridge_active(self) -> bool:
         return True
+
+    def is_bridge_stale(self) -> bool:
+        # The fake transport is always live; staleness is a bridge-process
+        # property with no counterpart here.
+        return False
 
     def emit_config(self, config: dict[str, Any]) -> None:
         if self._on_config_updated:
@@ -289,7 +309,6 @@ def remote_config_harness(
         "cancel_download_calls": [],
         "ensure_download_result": True,
         "all_ready_requests": 0,
-        "reset_confirmed": False,
         "remove_local_game_calls": [],
         "tz": None,
         "term_calls": 0,
@@ -342,8 +361,6 @@ def remote_config_harness(
         remove_local_game_folder=_remove_local_game,
         perform_update=lambda: {"error": False},
         get_version=lambda: {"error": False, "version": "9.9.9"},
-        is_reset_in_progress=lambda: False,
-        on_reset_confirmed=lambda: events.__setitem__("reset_confirmed", True),
     )
     runtime = RemoteConfigRuntimeState(startup_firmware_version="1.0.0")
     applier = RemoteDeviceConfigApplier(deps, runtime)

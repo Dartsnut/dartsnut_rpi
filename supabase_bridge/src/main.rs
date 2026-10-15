@@ -277,6 +277,31 @@ fn rpc_patch_url(cfg: &SupabaseConfig) -> String {
     )
 }
 
+/// The reset endpoint is deliberately a different function from every patch RPC:
+/// `public.reset_remote_device` takes only a device id, so callers cannot supply
+/// games, pages, a source, or a full-state flag.
+fn rpc_reset_url(cfg: &SupabaseConfig) -> String {
+    format!(
+        "{}/rest/v1/rpc/reset_remote_device",
+        cfg.url.trim_end_matches('/')
+    )
+}
+
+fn rpc_reset_device(client: &Client, cfg: &SupabaseConfig) -> Result<()> {
+    client
+        .post(rpc_reset_url(cfg))
+        .header("apikey", &cfg.key)
+        .header("Authorization", format!("Bearer {}", cfg.key))
+        .header("Content-Type", "application/json")
+        .header("Prefer", "return=representation")
+        .json(&json!({
+            "p_device_id": cfg.device_id,
+        }))
+        .send()?
+        .error_for_status()?;
+    Ok(())
+}
+
 fn rpc_apply_patch_recorded(
     client: &Client,
     cfg: &SupabaseConfig,
@@ -300,6 +325,50 @@ fn rpc_apply_patch_recorded(
         }
     }
     result
+}
+
+/// Mirrors `rpc_apply_patch_recorded`: takes the same RPC serialisation lock so a
+/// reset cannot interleave with a concurrent patch, and feeds the same probe
+/// accounting so a successful reset also refreshes the REST latency snapshot.
+fn rpc_reset_device_recorded(
+    client: &Client,
+    cfg: &SupabaseConfig,
+    rpc_lock: &Arc<Mutex<()>>,
+    probe_state: &Arc<Mutex<ProbeState>>,
+) -> Result<()> {
+    let _guard = rpc_lock
+        .lock()
+        .map_err(|_| anyhow::anyhow!("rpc apply lock poisoned"))?;
+    let started = Instant::now();
+    let result = rpc_reset_device(client, cfg);
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+    if let Ok(mut state) = probe_state.lock() {
+        match &result {
+            Ok(()) => record_outbound_success(&mut state, elapsed_ms),
+            Err(_) => record_outbound_failure(&mut state),
+        }
+    }
+    result
+}
+
+/// Reports an outbound RPC outcome back over the socket, correlated by `ref`.
+/// Shared by every dispatch arm so the ack/error wire shape stays in one place.
+fn send_rpc_result(writer: &OutSender, write_ref: &str, result: &Result<()>) {
+    match result {
+        Ok(()) => {
+            let _ = send_msg(writer, "ack", json!({"ref": write_ref}));
+        }
+        Err(e) => {
+            let _ = send_msg(
+                writer,
+                "error",
+                json!({
+                    "ref": write_ref,
+                    "message": e.to_string(),
+                }),
+            );
+        }
+    }
 }
 
 fn remote_devices_query_url(cfg: &SupabaseConfig, select: &str) -> Result<Url> {
@@ -501,27 +570,14 @@ fn apply_initial_state_with_retry(
                 }
             }
             Err(e) => {
+                // An unknown existence result is not an absent row. Writing the
+                // full local state here would replace the remote row — pages,
+                // games and settings — on a single transient lookup failure.
+                // Retry the probe instead and wait for a definitive answer.
                 eprintln!(
-                    "bridge: remote row lookup failed (attempt {attempt}/{max_attempts}): {e}"
+                    "bridge: remote row lookup failed (attempt {attempt}/{max_attempts}): {e}; deferring initial state write"
                 );
-                match rpc_apply_patch_recorded(
-                    client,
-                    cfg,
-                    patch.clone(),
-                    true,
-                    None,
-                    user_id,
-                    rpc_lock,
-                    probe_state,
-                ) {
-                    Ok(()) => return Ok(()),
-                    Err(write_err) => {
-                        eprintln!(
-                            "bridge: fallback full init failed (attempt {attempt}/{max_attempts}): {write_err}"
-                        );
-                        last_err = Some(write_err);
-                    }
-                }
+                last_err = Some(e);
             }
         }
 
@@ -605,39 +661,6 @@ fn build_config_payload(record: &Value, state: &Value) -> Value {
     payload
 }
 
-fn is_reset_confirmation_state(state: &Value) -> bool {
-    let obj = match state.as_object() {
-        Some(v) => v,
-        None => return false,
-    };
-    if obj.get("ip_address").and_then(|v| v.as_str()) != Some("") {
-        return false;
-    }
-    if let Some(ssid) = obj.get("ssid") {
-        if ssid.as_str() != Some("") {
-            return false;
-        }
-    }
-    if let Some(pages) = obj.get("pages") {
-        if pages.as_array().map_or(true, |a| !a.is_empty()) {
-            return false;
-        }
-    }
-    if let Some(games) = obj.get("games") {
-        if games.as_array().map_or(true, |a| !a.is_empty()) {
-            return false;
-        }
-    }
-    let dim_window = match obj.get("dim_window").and_then(|v| v.as_object()) {
-        Some(v) => v,
-        None => return false,
-    };
-    !dim_window
-        .get("dim_window_enabled")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false)
-}
-
 fn is_game_state_payload(state: &Value) -> bool {
     state.get("games").and_then(|v| v.as_array()).is_some()
 }
@@ -681,8 +704,10 @@ fn should_filter_bridge_echo(
     if source == SOURCE_SUPABASE_BRIDGE_INIT {
         return false;
     }
+    // A reset is never filtered here: it arrives under SOURCE_SUPABASE_BRIDGE_INIT
+    // (returned above) and its state always carries the twelve-game list, so
+    // is_game_state_payload forwards it regardless.
     source == SOURCE_SUPABASE_BRIDGE
-        && !is_reset_confirmation_state(state)
         && !is_game_state_payload(state)
         && !device_identity_mismatch(state, device_id, local_serial)
 }
@@ -1116,24 +1141,10 @@ fn main() -> Result<()> {
                         &probe_state_main,
                     )
                 };
-                match result {
-                    Ok(()) => {
-                        let _ = send_msg(&writer, "ack", json!({"ref": write_ref}));
-                    }
-                    Err(e) => {
-                        let _ = send_msg(
-                            &writer,
-                            "error",
-                            json!({
-                                "ref": write_ref,
-                                "message": e.to_string(),
-                            }),
-                        );
-                    }
-                }
+                send_rpc_result(&writer, &write_ref, &result);
             }
             "device_state" => {
-                match rpc_apply_patch_recorded(
+                let result = rpc_apply_patch_recorded(
                     &client,
                     &cfg,
                     msg.payload,
@@ -1142,21 +1153,26 @@ fn main() -> Result<()> {
                     msg.user_id.as_deref(),
                     &rpc_apply_lock_main,
                     &probe_state_main,
-                ) {
-                    Ok(()) => {
-                        let _ = send_msg(&writer, "ack", json!({"ref": write_ref}));
-                    }
-                    Err(e) => {
-                        let _ = send_msg(
-                            &writer,
-                            "error",
-                            json!({
-                                "ref": write_ref,
-                                "message": e.to_string(),
-                            }),
-                        );
-                    }
-                }
+                );
+                send_rpc_result(&writer, &write_ref, &result);
+            }
+            // Reset is its own kind rather than an optional URL on the patch kinds:
+            // it reaches a different function with a one-argument contract, so the
+            // payload carries nothing but the device id the bridge already knows.
+            // `p_user_id` is deliberately absent: `reset_remote_device` accepts only
+            // the device id, and the reset has no presence attribution to record.
+            // The cached `current_user_id` still follows the loop-wide rule that any
+            // accepted frame overwrites it, so a caller that wants the idle heartbeat
+            // to keep writing a user id sends `user_id` on its reset frame exactly as
+            // it does on a patch frame.
+            "reset_device" => {
+                let result = rpc_reset_device_recorded(
+                    &client,
+                    &cfg,
+                    &rpc_apply_lock_main,
+                    &probe_state_main,
+                );
+                send_rpc_result(&writer, &write_ref, &result);
             }
             _ => {}
         }
@@ -1196,32 +1212,6 @@ mod tests {
     fn initial_identity_patch_is_absent_without_identity_fields() {
         assert!(initial_identity_patch(&json!({"volume": 50})).is_none());
     }
-    #[test]
-    fn reset_confirmation_shape_is_detected() {
-        let state = json!({
-            "ip_address": "",
-            "ssid": "",
-            "pages": [],
-            "games": [],
-            "dim_window": {"dim_window_enabled": false}
-        });
-        assert!(is_reset_confirmation_state(&state));
-    }
-
-    #[test]
-    fn reset_confirmation_requires_empty_ip_and_dim_disabled() {
-        let non_reset_state = json!({
-            "ip_address": "192.168.1.2",
-            "dim_window": {"dim_window_enabled": false}
-        });
-        assert!(!is_reset_confirmation_state(&non_reset_state));
-
-        let non_reset_state2 = json!({
-            "ip_address": "",
-            "dim_window": {"dim_window_enabled": true}
-        });
-        assert!(!is_reset_confirmation_state(&non_reset_state2));
-    }
 
     #[test]
     fn game_state_payload_detects_games_array() {
@@ -1234,13 +1224,14 @@ mod tests {
     }
 
     #[test]
-    fn bridge_echo_filter_allows_init_source_reset_roundtrip() {
+    fn bridge_echo_filter_never_filters_the_init_source() {
+        // A reset row carries the standard twelve games and lands under this
+        // source, so this is the shape the filter actually sees on the reset
+        // round-trip.
         let state = json!({
-            "ip_address": "",
-            "ssid": "",
             "pages": [],
-            "games": [],
-            "dim_window": {"dim_window_enabled": false}
+            "games": [{"id": "01dartgame", "version": "1.0.6", "status": "ready"}],
+            "user": {"token": null}
         });
         assert!(!should_filter_bridge_echo(
             SOURCE_SUPABASE_BRIDGE_INIT,
@@ -1604,6 +1595,213 @@ mod tests {
     }
 
     #[test]
+    fn failed_existence_probe_never_writes_full_local_state() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        listener
+            .set_nonblocking(true)
+            .expect("set listener nonblocking");
+        let (tx, rx) = mpsc::channel();
+        // Fixed request count: failing probe, retried probe, full write. The
+        // server exits by itself, so the channel is drained after `join` and no
+        // request can be lost to a race.
+        let expected_requests = 3;
+        let server = thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let mut index = 0;
+            while index < expected_requests && Instant::now() < deadline {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let mut buf = [0u8; 8192];
+                        let n = stream.read(&mut buf).unwrap_or(0);
+                        if n == 0 {
+                            // Connection closed by the client (pooled keep-alive),
+                            // not a request: it must not consume a server slot.
+                            continue;
+                        }
+                        let request = String::from_utf8_lossy(&buf[..n]).to_string();
+                        let _ = tx.send(request);
+                        let (status, status_text, body): (u16, &str, &[u8]) = match index {
+                            0 => (500, "Internal Server Error", b"temporary"),
+                            1 => (200, "OK", b"[]"),
+                            _ => (200, "OK", b"{}"),
+                        };
+                        let response = format!(
+                            "HTTP/1.1 {status} {status_text}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = stream.write_all(response.as_bytes());
+                        let _ = stream.write_all(body);
+                        index += 1;
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let cfg = SupabaseConfig {
+            url: format!("http://127.0.0.1:{}", addr.port()),
+            key: "test-key".to_string(),
+            device_id: "AA:BB:CC:DD:EE:FF".to_string(),
+            local_serial: Some("SN-1".to_string()),
+        };
+        let client = Client::builder()
+            .timeout(Duration::from_secs(3))
+            .build()
+            .expect("client");
+        let rpc_lock = Arc::new(Mutex::new(()));
+        let probe_state = Arc::new(Mutex::new(ProbeState::default()));
+
+        apply_initial_state_with_retry(
+            &client,
+            &cfg,
+            json!({
+                "device_info": {"id": "AA:BB:CC:DD:EE:FF", "sn": "SN-1"},
+                "volume": 50
+            }),
+            &rpc_lock,
+            &probe_state,
+            None,
+        )
+        .expect("absent row creation after probe retry");
+
+        let _ = server.join();
+        let requests: Vec<String> = rx.try_iter().collect();
+
+        assert!(requests[0].starts_with("GET /rest/v1/remote_devices?"));
+
+        let first_post = requests
+            .iter()
+            .position(|r| r.starts_with("POST /rest/v1/rpc/apply_remote_device_patch_v3 "));
+        let replies_before_write = &requests[1..first_post.unwrap_or(requests.len())];
+        assert!(
+            !replies_before_write.is_empty(),
+            "the failed probe must be retried before any write: {requests:?}"
+        );
+        assert!(
+            replies_before_write
+                .iter()
+                .all(|r| r.starts_with("GET /rest/v1/remote_devices?")),
+            "no write may follow an inconclusive probe: {requests:?}"
+        );
+        let first_post = first_post.expect("the confirmed-absent row must still be created");
+
+        let body = requests[first_post]
+            .split("\r\n\r\n")
+            .nth(1)
+            .expect("http body");
+        let body: Value = serde_json::from_str(body).expect("json body");
+        assert_eq!(
+            body.get("p_full"),
+            Some(&json!(true)),
+            "once the row is confirmed absent, creation still writes full local state"
+        );
+    }
+
+    #[test]
+    fn failed_existence_probe_does_not_patch_a_present_row() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        listener
+            .set_nonblocking(true)
+            .expect("set listener nonblocking");
+        let (tx, rx) = mpsc::channel();
+        // Fixed request count: failing probe, retried probe, identity patch.
+        let expected_requests = 3;
+        let server = thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let mut index = 0;
+            while index < expected_requests && Instant::now() < deadline {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let mut buf = [0u8; 8192];
+                        let n = stream.read(&mut buf).unwrap_or(0);
+                        if n == 0 {
+                            // Connection closed by the client (pooled keep-alive),
+                            // not a request: it must not consume a server slot.
+                            continue;
+                        }
+                        let request = String::from_utf8_lossy(&buf[..n]).to_string();
+                        let _ = tx.send(request);
+                        let (status, status_text, body): (u16, &str, &[u8]) = match index {
+                            0 => (503, "Service Unavailable", b"temporary"),
+                            1 => (200, "OK", br#"[{"device_id":"AA:BB:CC:DD:EE:FF"}]"#),
+                            _ => (200, "OK", b"{}"),
+                        };
+                        let response = format!(
+                            "HTTP/1.1 {status} {status_text}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = stream.write_all(response.as_bytes());
+                        let _ = stream.write_all(body);
+                        index += 1;
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let cfg = SupabaseConfig {
+            url: format!("http://127.0.0.1:{}", addr.port()),
+            key: "test-key".to_string(),
+            device_id: "AA:BB:CC:DD:EE:FF".to_string(),
+            local_serial: Some("SN-1".to_string()),
+        };
+        let client = Client::builder()
+            .timeout(Duration::from_secs(3))
+            .build()
+            .expect("client");
+        let rpc_lock = Arc::new(Mutex::new(()));
+        let probe_state = Arc::new(Mutex::new(ProbeState::default()));
+
+        apply_initial_state_with_retry(
+            &client,
+            &cfg,
+            json!({
+                "device_info": {"id": "AA:BB:CC:DD:EE:FF", "sn": "SN-1"},
+                "pages": [{"id": "p1"}],
+                "volume": 50
+            }),
+            &rpc_lock,
+            &probe_state,
+            None,
+        )
+        .expect("identity patch after probe retry");
+
+        let _ = server.join();
+        let requests: Vec<String> = rx.try_iter().collect();
+
+        assert!(requests[0].starts_with("GET /rest/v1/remote_devices?"));
+        assert!(
+            requests[1].starts_with("GET /rest/v1/remote_devices?"),
+            "the failed probe must be retried before any write: {requests:?}"
+        );
+        assert!(
+            requests[2].starts_with("POST /rest/v1/rpc/apply_remote_device_patch_v3 "),
+            "the retried probe is definitive and must be acted on: {requests:?}"
+        );
+        assert_eq!(
+            requests.len(),
+            3,
+            "no further write may be issued: {requests:?}"
+        );
+
+        let body = requests[2].split("\r\n\r\n").nth(1).expect("http body");
+        let body: Value = serde_json::from_str(body).expect("json body");
+        assert_eq!(body.get("p_full"), Some(&json!(false)));
+        assert_eq!(
+            body.get("p_patch"),
+            Some(&json!({"device_info": {"id": "AA:BB:CC:DD:EE:FF", "sn": "SN-1"}}))
+        );
+    }
+
+    #[test]
     fn outbound_within_idle_window_true_after_recent_outbound() {
         let mut state = ProbeState::default();
         record_outbound_success(&mut state, 42);
@@ -1786,5 +1984,259 @@ mod tests {
             probe_idle_device_updated_at_write(&client, &cfg, &rpc_lock, &probe_state, None);
         assert!(!snapshot.probe_ok);
         assert!(snapshot.latency_ms.is_none());
+    }
+
+    #[test]
+    fn rpc_reset_url_uses_reset_function() {
+        let cfg = SupabaseConfig {
+            url: "https://example.supabase.co/".to_string(),
+            key: "test-key".to_string(),
+            device_id: "AA:BB:CC:DD:EE:FF".to_string(),
+            local_serial: None,
+        };
+
+        assert_eq!(
+            rpc_reset_url(&cfg),
+            "https://example.supabase.co/rest/v1/rpc/reset_remote_device",
+            "the reset must reach its own function, not the patch RPC"
+        );
+    }
+
+    /// The reset kind posts to the reset endpoint with the device's own id as the
+    /// sole function argument. A pooled keep-alive close can deliver a zero-byte
+    /// read, which is not a request and must not consume the single server slot.
+    #[test]
+    fn reset_device_kind_posts_device_id_to_reset_rpc() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        listener
+            .set_nonblocking(true)
+            .expect("set listener nonblocking");
+        let (tx, rx) = mpsc::channel();
+        let server = thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let mut buf = [0u8; 8192];
+                        let n = stream.read(&mut buf).unwrap_or(0);
+                        if n == 0 {
+                            // Connection closed by the client (pooled keep-alive),
+                            // not a request: it must not consume a server slot.
+                            continue;
+                        }
+                        let request = String::from_utf8_lossy(&buf[..n]).to_string();
+                        let _ = tx.send(request);
+                        let body = b"[]";
+                        let response = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = stream.write_all(response.as_bytes());
+                        let _ = stream.write_all(body);
+                        break;
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let cfg = SupabaseConfig {
+            url: format!("http://127.0.0.1:{}", addr.port()),
+            key: "test-key".to_string(),
+            device_id: "AA:BB:CC:DD:EE:FF".to_string(),
+            local_serial: None,
+        };
+        let client = Client::builder()
+            .timeout(Duration::from_secs(3))
+            .build()
+            .expect("client");
+        let rpc_lock = Arc::new(Mutex::new(()));
+        let probe_state = Arc::new(Mutex::new(ProbeState::default()));
+        let (writer, frames) = mpsc::sync_channel::<String>(8);
+
+        let result = rpc_reset_device_recorded(&client, &cfg, &rpc_lock, &probe_state);
+        send_rpc_result(&writer, "reset-ref-1", &result);
+
+        let request = rx.recv_timeout(Duration::from_secs(5)).expect("request");
+        let _ = server.join();
+
+        assert!(
+            result.is_ok(),
+            "a 200 from the reset endpoint must be a success: {result:?}"
+        );
+
+        let first_line = request.lines().next().unwrap_or("");
+        assert_eq!(first_line, "POST /rest/v1/rpc/reset_remote_device HTTP/1.1");
+        let body = request.split("\r\n\r\n").nth(1).expect("http body");
+        let body: Value = serde_json::from_str(body).expect("json body");
+        assert_eq!(
+            body.get("p_device_id"),
+            Some(&json!("AA:BB:CC:DD:EE:FF")),
+            "the reset carries this device's own id"
+        );
+        assert_eq!(
+            body.as_object().map(|o| o.len()),
+            Some(1),
+            "p_device_id is the function's only argument: {body}"
+        );
+        assert!(body.get("p_patch").is_none());
+        assert!(body.get("p_full").is_none());
+        assert!(body.get("p_source").is_none());
+        assert!(body.get("p_user_id").is_none());
+
+        let frame: Value =
+            serde_json::from_str(&frames.recv_timeout(Duration::from_secs(3)).expect("frame"))
+                .expect("frame json");
+        assert_eq!(frame.get("kind"), Some(&json!("ack")));
+        assert_eq!(
+            frame.get("payload").and_then(|p| p.get("ref")),
+            Some(&json!("reset-ref-1")),
+            "the ack must echo the caller's ref so the outbox can observe it"
+        );
+    }
+
+    #[test]
+    fn reset_device_kind_reports_error_with_same_ref() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 8192];
+                let _ = stream.read(&mut buf);
+                let body = b"reset failed";
+                let response = format!(
+                    "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes());
+                let _ = stream.write_all(body);
+            }
+        });
+
+        let cfg = SupabaseConfig {
+            url: format!("http://127.0.0.1:{}", addr.port()),
+            key: "test-key".to_string(),
+            device_id: "AA:BB:CC:DD:EE:FF".to_string(),
+            local_serial: None,
+        };
+        let client = Client::builder()
+            .timeout(Duration::from_secs(3))
+            .build()
+            .expect("client");
+        let rpc_lock = Arc::new(Mutex::new(()));
+        let probe_state = Arc::new(Mutex::new(ProbeState::default()));
+        let (writer, frames) = mpsc::sync_channel::<String>(8);
+
+        let result = rpc_reset_device_recorded(&client, &cfg, &rpc_lock, &probe_state);
+        send_rpc_result(&writer, "reset-ref-2", &result);
+        let _ = server.join();
+
+        assert!(
+            result.is_err(),
+            "a 500 from the reset endpoint is a failure"
+        );
+        assert!(
+            !probe_state.lock().expect("probe state").snapshot.probe_ok,
+            "a failed reset must clear rest_probe_ok"
+        );
+
+        let frame: Value =
+            serde_json::from_str(&frames.recv_timeout(Duration::from_secs(3)).expect("frame"))
+                .expect("frame json");
+        assert_eq!(
+            frame.get("kind"),
+            Some(&json!("error")),
+            "a failed reset is reported as an error, never an ack"
+        );
+        assert_eq!(
+            frame.get("payload").and_then(|p| p.get("ref")),
+            Some(&json!("reset-ref-2"))
+        );
+        assert!(frame
+            .get("payload")
+            .and_then(|p| p.get("message"))
+            .and_then(|m| m.as_str())
+            .is_some_and(|m| !m.is_empty()));
+    }
+
+    /// The reset shares the patch RPC mutex, so it cannot interleave with a
+    /// concurrent ordinary patch. Held here from the test thread, the reset must
+    /// not reach the wire; released, the same call must complete.
+    #[test]
+    fn reset_device_kind_waits_for_the_shared_rpc_lock() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        listener
+            .set_nonblocking(true)
+            .expect("set listener nonblocking");
+        let (tx, rx) = mpsc::channel();
+        let server = thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let mut buf = [0u8; 8192];
+                        let n = stream.read(&mut buf).unwrap_or(0);
+                        if n == 0 {
+                            // Connection closed by the client (pooled keep-alive),
+                            // not a request: it must not consume a server slot.
+                            continue;
+                        }
+                        let _ = tx.send(String::from_utf8_lossy(&buf[..n]).to_string());
+                        let body = b"[]";
+                        let response = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = stream.write_all(response.as_bytes());
+                        let _ = stream.write_all(body);
+                        break;
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let cfg = SupabaseConfig {
+            url: format!("http://127.0.0.1:{}", addr.port()),
+            key: "test-key".to_string(),
+            device_id: "AA:BB:CC:DD:EE:FF".to_string(),
+            local_serial: None,
+        };
+        let client = Client::builder()
+            .timeout(Duration::from_secs(3))
+            .build()
+            .expect("client");
+        let rpc_lock = Arc::new(Mutex::new(()));
+        let probe_state = Arc::new(Mutex::new(ProbeState::default()));
+
+        let guard = rpc_lock.lock().expect("hold the shared rpc lock");
+        let reset = {
+            let client = client.clone();
+            let cfg = cfg.clone();
+            let rpc_lock = Arc::clone(&rpc_lock);
+            let probe_state = Arc::clone(&probe_state);
+            thread::spawn(move || rpc_reset_device_recorded(&client, &cfg, &rpc_lock, &probe_state))
+        };
+
+        assert!(
+            rx.recv_timeout(Duration::from_millis(300)).is_err(),
+            "the reset must not reach the wire while the shared rpc lock is held"
+        );
+
+        drop(guard);
+        let request = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the reset proceeds once the lock is released");
+        assert!(request.starts_with("POST /rest/v1/rpc/reset_remote_device "));
+        assert!(reset.join().expect("reset thread").is_ok());
+        let _ = server.join();
     }
 }
