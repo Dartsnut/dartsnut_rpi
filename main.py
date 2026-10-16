@@ -926,7 +926,7 @@ start_background_subsystems(
 ctx.reload_conf = False
 ctx.start_game = False
 ctx.menu_select_index = 0
-ctx.setting_select_index = 3
+ctx.setting_select_index = 0
 
 # Initialize machine state service and widgets after context is ready.
 init_machine_state_service(
