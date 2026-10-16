@@ -183,6 +183,69 @@ def test_settings_root_rows_use_fixed_eighteen_pixel_height():
     assert second.getpixel((0, 35)) == (255, 255, 255)
 
 
+def _highlighted_rows(state, ctx, row_count):
+    """Return the row indices whose 18px band starts white on the left edge."""
+    state.update(ctx)
+    frame = ctx.display.frame
+    return [
+        row
+        for row in range(row_count)
+        if frame.getpixel((0, row * ssettings.SETTINGS_ITEM_HEIGHT))
+        == (255, 255, 255)
+    ]
+
+
+def test_settings_highlight_follows_the_selection_on_every_list_page():
+    # Root: six rows, one band, and it tracks setting_select_index.
+    for index in range(len(ssettings.SETTINGS_ITEMS)):
+        ctx = _Ctx()
+        state = SettingsState()
+        ctx.setting_select_index = index
+
+        assert _highlighted_rows(state, ctx, len(ssettings.SETTINGS_ITEMS)) == [index]
+
+    # About: three rows rooted at ABOUT_ITEMS.
+    ctx = _Ctx()
+    state = SettingsState()
+    _open_about(ctx, state)
+    for index in range(len(ssettings.ABOUT_ITEMS)):
+        state._about_selected_index = index
+
+        assert _highlighted_rows(state, ctx, len(ssettings.ABOUT_ITEMS)) == [index]
+
+    # Maintenance: two rows rooted at MAINTENANCE_ITEMS.
+    ctx = _Ctx()
+    state = SettingsState()
+    _open_maintenance(ctx, state)
+    for index in range(len(ssettings.MAINTENANCE_ITEMS)):
+        state._maintenance_selected_index = index
+
+        assert _highlighted_rows(state, ctx, len(ssettings.MAINTENANCE_ITEMS)) == [index]
+
+
+def test_settings_action_rows_ignore_left_and_right():
+    """Only Brightness and Volume are adjustable in place."""
+    action_indexes = (
+        ssettings.SETTINGS_APP_CONNECTION_INDEX,
+        ssettings.SETTINGS_ABOUT_INDEX,
+        ssettings.SETTINGS_CONNECTIVITY_INDEX,
+        ssettings.SETTINGS_MAINTENANCE_INDEX,
+    )
+
+    for index in action_indexes:
+        ctx = _Ctx()
+        state = SettingsState()
+        ctx.setting_select_index = index
+
+        state.handle_input(ctx, {"btn_right": True})
+        state.handle_input(ctx, {"btn_left": True})
+
+        assert ctx.brightness_calls == []
+        assert ctx.volume_calls == []
+        assert state._page_mode == "settings"
+        assert ctx.setting_select_index == index
+
+
 def test_settings_root_brightness_row_adjusts_in_place():
     ctx = _Ctx()
     state = SettingsState()

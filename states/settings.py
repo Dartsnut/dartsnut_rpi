@@ -159,7 +159,6 @@ MAINTENANCE_ITEMS = [
     {"name": "Reset device", "type": "action"},
 ]
 
-SETTINGS_LIST_MAX_HEIGHT = 128
 SETTINGS_ITEM_HEIGHT = 18
 SETTINGS_FIRST_SELECTABLE_INDEX = 0
 SETTINGS_LAST_SELECTABLE_INDEX = len(SETTINGS_ITEMS) - 1
@@ -373,26 +372,25 @@ class SettingsState(BaseState):
         except Exception:
             brightness = 5
             volume = 50
-        item_height = SETTINGS_ITEM_HEIGHT
-        text_y_offset = (item_height - 8) // 2
         font8 = ctx.assets.font8
         for idx, item in enumerate(SETTINGS_ITEMS):
-            y = idx * item_height
-            ty = y + text_y_offset
-            focused = idx == ctx.setting_select_index
-            text_color = (0, 0, 0) if focused else (255, 255, 255)
-            if focused:
-                draw.rectangle(
-                    (0, y, 127, y + item_height - 1), fill=(255, 255, 255)
-                )
-            _draw_settings_label(
-                draw, 2, ty, item["name"], text_color, font8
+            y = idx * SETTINGS_ITEM_HEIGHT
+            self._draw_row(
+                draw,
+                y,
+                item["name"],
+                idx == ctx.setting_select_index,
+                font8,
             )
             if idx == SETTINGS_BRIGHTNESS_INDEX:
-                self._draw_level_boxes(draw, y, item_height, 10, brightness)
+                self._draw_level_boxes(
+                    draw, y, SETTINGS_ITEM_HEIGHT, 10, brightness
+                )
             elif idx == SETTINGS_VOLUME_INDEX:
                 volume_level = _volume_raw_to_level(volume)
-                self._draw_level_boxes(draw, y, item_height, 10, volume_level)
+                self._draw_level_boxes(
+                    draw, y, SETTINGS_ITEM_HEIGHT, 10, volume_level
+                )
         self._draw_footer(settings_image, draw, ctx, "SETTINGS")
         return settings_image
 
@@ -405,29 +403,25 @@ class SettingsState(BaseState):
         # can change device.json["name"] while this page is open.
         device_name = _read_device_name()
 
-        item_height = SETTINGS_ITEM_HEIGHT
-        text_y_offset = (item_height - 8) // 2
         font8 = ctx.assets.font8
         wifi_icon = ctx.assets.wifi_icon
         for idx, item in enumerate(ABOUT_ITEMS):
-            y = idx * item_height
-            ty = y + text_y_offset
-            focused = idx == self._about_selected_index
-            text_color = (0, 0, 0) if focused else (255, 255, 255)
-            if focused:
-                draw.rectangle(
-                    (0, y, 127, y + item_height - 1), fill=(255, 255, 255)
-                )
+            y = idx * SETTINGS_ITEM_HEIGHT
             if item["name"] == "IP":
                 color = _settings_wifi_icon_color(ctx)
-                icon_rgba = wifi_icon.convert("RGBA")
-                tinted = _tint_icon_rgba(icon_rgba, color)
-                icon_y = y + (item_height - wifi_icon.size[1]) // 2
-                icon_x = 2 + 12 + 2
+                tinted = _tint_icon_rgba(wifi_icon.convert("RGBA"), color)
+                icon_y = y + (SETTINGS_ITEM_HEIGHT - wifi_icon.size[1]) // 2
                 image.paste(
-                    tinted.convert("RGB"), (icon_x, icon_y), tinted.split()[3]
+                    tinted.convert("RGB"), (2 + 12 + 2, icon_y), tinted.split()[3]
                 )
-            _draw_settings_label(draw, 2, ty, item["name"], text_color, font8)
+            ty = y + (SETTINGS_ITEM_HEIGHT - 8) // 2
+            text_color = self._draw_row(
+                draw,
+                y,
+                item["name"],
+                idx == self._about_selected_index,
+                font8,
+            )
             if item["name"] == "Name":
                 font_6x8 = ctx.assets.font_6x8
                 max_width = 100
@@ -480,16 +474,11 @@ class SettingsState(BaseState):
             return Image.new("RGB", (128, 160), (255, 255, 255))
         for idx, item in enumerate(MAINTENANCE_ITEMS):
             y = idx * SETTINGS_ITEM_HEIGHT
-            focused = idx == self._maintenance_selected_index
-            color = (0, 0, 0) if focused else (255, 255, 255)
-            if focused:
-                draw.rectangle((0, y, 127, y + SETTINGS_ITEM_HEIGHT - 1), fill=(255, 255, 255))
-            _draw_settings_label(
+            color = self._draw_row(
                 draw,
-                2,
-                y + (SETTINGS_ITEM_HEIGHT - 8) // 2,
+                y,
                 item["name"],
-                color,
+                idx == self._maintenance_selected_index,
                 font,
             )
             if item["name"] == "Calibration":
@@ -548,7 +537,7 @@ class SettingsState(BaseState):
 
         draw.rectangle((0, 0, 127, 18), fill=accent)
         self._draw_centered_settings_label(
-            draw, 5, "DISPLAY CALIBRATION", (0, 0, 0), font
+            draw, 5, "SCREEN CALIBRATION", (0, 0, 0), font
         )
 
         draw.ellipse((50, 25, 78, 53), outline=accent, width=2)
@@ -656,12 +645,7 @@ class SettingsState(BaseState):
             actual_index = start + visible_index
             y = visible_index * SETTINGS_ITEM_HEIGHT
             focused = actual_index == selected_index
-            if focused:
-                draw.rectangle(
-                    (0, y, 127, y + SETTINGS_ITEM_HEIGHT - 1),
-                    fill=(255, 255, 255),
-                )
-            text_color = (0, 0, 0) if focused else (255, 255, 255)
+            text_color = self._draw_row_background(draw, y, focused)
             if row["type"] == "scan":
                 label = "SCANNING" if snapshot.get("is_scan") else "SCAN"
                 _draw_settings_label(
@@ -707,12 +691,7 @@ class SettingsState(BaseState):
             actual_index = start + visible_index
             y = visible_index * SETTINGS_ITEM_HEIGHT
             focused = actual_index == selected_index
-            if focused:
-                draw.rectangle(
-                    (0, y, 127, y + SETTINGS_ITEM_HEIGHT - 1),
-                    fill=(255, 255, 255),
-                )
-            color = (0, 0, 0) if focused else (255, 255, 255)
+            color = self._draw_row_background(draw, y, focused)
             if row["type"] in {"current", "remembered"}:
                 dot_color = (0, 255, 0) if row["type"] == "current" else (96, 96, 96)
                 self._draw_status_dot(
@@ -929,22 +908,38 @@ class SettingsState(BaseState):
     @staticmethod
     def _draw_simple_rows(draw, items, selected_index, font):
         for idx, item in enumerate(items):
-            y = idx * SETTINGS_ITEM_HEIGHT
-            focused = idx == selected_index
-            if focused:
-                draw.rectangle(
-                    (0, y, 127, y + SETTINGS_ITEM_HEIGHT - 1),
-                    fill=(255, 255, 255),
-                )
-            color = (0, 0, 0) if focused else (255, 255, 255)
-            _draw_settings_label(
+            SettingsState._draw_row(
                 draw,
-                2,
-                y + (SETTINGS_ITEM_HEIGHT - 8) // 2,
+                idx * SETTINGS_ITEM_HEIGHT,
                 item["name"],
-                color,
+                idx == selected_index,
                 font,
             )
+
+    @staticmethod
+    def _draw_row_background(draw, y, focused):
+        """Paint the focus highlight and return the row's text color."""
+        if focused:
+            draw.rectangle(
+                (0, y, 127, y + SETTINGS_ITEM_HEIGHT - 1),
+                fill=(255, 255, 255),
+            )
+            return (0, 0, 0)
+        return (255, 255, 255)
+
+    @staticmethod
+    def _draw_row(draw, y, label, focused, font):
+        color = SettingsState._draw_row_background(draw, y, focused)
+        _draw_settings_label(
+            draw,
+            2,
+            y + (SETTINGS_ITEM_HEIGHT - 8) // 2,
+            label,
+            color,
+            font,
+        )
+        return color
+
 
     @staticmethod
     def _draw_footer(image, draw, ctx, title):
@@ -953,11 +948,10 @@ class SettingsState(BaseState):
             (24, 128),
             ctx.assets.settings_icon.convert("RGBA"),
         )
-        # font8 glyphs are 6px wide and the frame is 128px, so the title is
-        # centered on the full width rather than on a half-width budget.
+        # Footer titles sit on the left 64px panel, matching the main menu.
         width = len(title) * 6
         draw.text(
-            (max(0, (128 - width) // 2), 152),
+            (max(0, int((64 - width) / 2)), 152),
             title,
             fill=(255, 255, 255),
             font=ctx.assets.font8,
@@ -1725,20 +1719,20 @@ class SettingsState(BaseState):
             self._page_mode = _PAGE_MAINTENANCE
             self._maintenance_selected_index = 0
 
+    # Root rows whose value is adjustable in place with left/right.
+    _ROOT_ROW_ADJUSTERS = {
+        SETTINGS_BRIGHTNESS_INDEX: _adjust_brightness,
+        SETTINGS_VOLUME_INDEX: _adjust_volume,
+    }
+
     def _handle_settings_input(self, ctx, buttons):
         idx = ctx.setting_select_index
         if buttons.get("btn_a"):
             self._open_settings_row(ctx, idx)
-        elif buttons.get("btn_left"):
-            if idx == SETTINGS_BRIGHTNESS_INDEX:
-                self._adjust_brightness(ctx, -1)
-            elif idx == SETTINGS_VOLUME_INDEX:
-                self._adjust_volume(ctx, -1)
-        elif buttons.get("btn_right"):
-            if idx == SETTINGS_BRIGHTNESS_INDEX:
-                self._adjust_brightness(ctx, 1)
-            elif idx == SETTINGS_VOLUME_INDEX:
-                self._adjust_volume(ctx, 1)
+        elif buttons.get("btn_left") or buttons.get("btn_right"):
+            adjuster = self._ROOT_ROW_ADJUSTERS.get(idx)
+            if adjuster is not None:
+                adjuster(self, ctx, 1 if buttons.get("btn_right") else -1)
         elif buttons.get("btn_up"):
             ctx.setting_select_index = max(
                 SETTINGS_FIRST_SELECTABLE_INDEX,
