@@ -46,7 +46,7 @@ class AppContext:
         self.game_list = []
         self.game_index = 0
         self.menu_select_index = 0
-        self.setting_select_index = 3
+        self.setting_select_index = 0
         self.page_tick = 0.0
         self.last_page_index = -1
         self.next_page_prepared_index = -1

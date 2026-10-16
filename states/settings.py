@@ -135,33 +135,41 @@ def _volume_level_to_raw(level):
 
 
 SETTINGS_ITEMS = [
+    {"name": "Brightness", "type": "value"},
+    {"name": "Volume", "type": "value"},
+    {"name": "App Connection", "type": "action"},
+    {"name": "About Device", "type": "action"},
+    {"name": "Connectivity", "type": "action"},
+    {"name": "Maintenance", "type": "action"},
+]
+
+ABOUT_ITEMS = [
     {"name": "Name", "type": "info"},
     {"name": "IP", "type": "info"},
     {"name": "Version", "type": "info"},
-    {"name": "Volumn", "type": "value"},
-    {"name": "Display", "type": "action"},
-    {"name": "Connectivity", "type": "action"},
-    {"name": "Reset device", "type": "action"},
-]
-
-DISPLAY_ITEMS = [
-    {"name": "Brightness", "type": "value"},
-    {"name": "Calibration", "type": "action"},
 ]
 
 CONNECTIVITY_ITEMS = [
-    {"name": "Connect to App", "type": "action"},
     {"name": "Controllers", "type": "action"},
     {"name": "WiFi", "type": "action"},
 ]
 
-SETTINGS_LIST_MAX_HEIGHT = 128
-SETTINGS_NUM_ROWS = 7
-SETTINGS_ITEM_HEIGHT = SETTINGS_LIST_MAX_HEIGHT // SETTINGS_NUM_ROWS
-SETTINGS_FIRST_SELECTABLE_INDEX = 3
-SETTINGS_DISPLAY_INDEX = 4
-SETTINGS_CONNECTIVITY_INDEX = 5
-SETTINGS_RESET_DEVICE_INDEX = 6
+MAINTENANCE_ITEMS = [
+    {"name": "Calibration", "type": "action"},
+    {"name": "Reset device", "type": "action"},
+]
+
+SETTINGS_ITEM_HEIGHT = 18
+SETTINGS_FIRST_SELECTABLE_INDEX = 0
+SETTINGS_LAST_SELECTABLE_INDEX = len(SETTINGS_ITEMS) - 1
+SETTINGS_BRIGHTNESS_INDEX = 0
+SETTINGS_VOLUME_INDEX = 1
+SETTINGS_APP_CONNECTION_INDEX = 2
+SETTINGS_ABOUT_INDEX = 3
+SETTINGS_CONNECTIVITY_INDEX = 4
+SETTINGS_MAINTENANCE_INDEX = 5
+SETTINGS_MAINTENANCE_CALIBRATION_INDEX = 0
+SETTINGS_MAINTENANCE_RESET_INDEX = 1
 CONTROLLER_VISIBLE_ROWS = 7
 WIFI_VISIBLE_ROWS = 7
 WIFI_PASSWORD_LENGTH = 63
@@ -188,11 +196,12 @@ WIFI_SIGNAL_COLORS = {
 }
 
 _PAGE_SETTINGS = "settings"
-_PAGE_DISPLAY = "display"
+_PAGE_ABOUT = "about"
 _PAGE_CONNECTIVITY = "connectivity"
 _PAGE_CONTROLLERS = "controllers"
 _PAGE_WIFI = "wifi"
 _PAGE_WIFI_PASSWORD = "wifi_password"
+_PAGE_MAINTENANCE = "maintenance"
 _OVERLAY_BLUETOOTH_QR = "bluetooth_qr"
 _OVERLAY_RESET_CONFIRM = "reset_confirm"
 _OVERLAY_WIFI_FORGET_CONFIRM = "wifi_forget_confirm"
@@ -237,14 +246,54 @@ def _controller_marquee_label(name, elapsed, max_chars=18):
     return (cycle * repeats)[offset : offset + max_chars]
 
 
+def _read_release_version():
+    """Release tag on the 'release' branch, otherwise a placeholder version."""
+    try:
+        branch = (
+            subprocess.run(
+                ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            .stdout.strip()
+        )
+        if branch == "release":
+            return (
+                subprocess.run(
+                    ["git", "describe", "--tags", "--abbrev=0"],
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                .stdout.strip()
+            )
+    except Exception:
+        pass
+    return "v100.0.0"
+
+
+def _read_device_name():
+    """Read device.json['name'] fresh; a remote rename can change it at any time."""
+    try:
+        device_path = os.path.join(os.getcwd(), "device.json")
+        with open(device_path, "r", encoding="utf-8") as f:
+            device_data = json.load(f)
+        return device_data.get("name", "-") or "-"
+    except Exception:
+        return "-"
+
+
 class SettingsState(BaseState):
-    """Three-level settings menu with connectivity and controller management."""
+    """Top-level settings list with nested about, connectivity, and maintenance pages."""
 
     def __init__(self):
         self._page_mode = _PAGE_SETTINGS
         self._overlay_mode = None
         self._bluetooth_qr_surface = None
         self._bluetooth_qr_key = None
+        self._about_selected_index = 0
+        self._maintenance_selected_index = 0
         self._connectivity_select_index = 0
         self._controller_selected_key = "scan"
         self._controller_selected_index = 0
@@ -261,7 +310,6 @@ class SettingsState(BaseState):
         self._wifi_cursor_index = 0
         self._wifi_character_repeat_direction = 0
         self._wifi_character_repeat_next_at = None
-        self._display_selected_index = 0
         self._calibration = None
         self._calibration_notice = ""
         self._reset_request_ref = None
@@ -273,25 +321,28 @@ class SettingsState(BaseState):
     def consumes_btn_b_for_overlay(self, ctx: AppContext) -> bool:
         return self._overlay_mode is not None
 
-    def update(self, ctx: AppContext) -> None:
-        if self._page_mode == _PAGE_DISPLAY:
-            settings_image = self._render_display(ctx)
-        elif self._page_mode == _PAGE_CONNECTIVITY:
-            settings_image = self._render_connectivity(ctx)
-        elif self._page_mode == _PAGE_CONTROLLERS:
-            settings_image = self._render_controllers(ctx)
-        elif self._page_mode == _PAGE_WIFI:
+    def _render_current_page(self, ctx: AppContext):
+        if self._page_mode == _PAGE_ABOUT:
+            return self._render_about(ctx)
+        if self._page_mode == _PAGE_CONNECTIVITY:
+            return self._render_connectivity(ctx)
+        if self._page_mode == _PAGE_CONTROLLERS:
+            return self._render_controllers(ctx)
+        if self._page_mode == _PAGE_WIFI:
             self._consume_wifi_connection_result(ctx)
             self._consume_wifi_forget_result(ctx)
-            settings_image = self._render_wifi(ctx)
-        elif self._page_mode == _PAGE_WIFI_PASSWORD:
+            return self._render_wifi(ctx)
+        if self._page_mode == _PAGE_WIFI_PASSWORD:
             self._consume_wifi_connection_result(ctx)
             if self._page_mode == _PAGE_WIFI:
-                settings_image = self._render_wifi(ctx)
-            else:
-                settings_image = self._render_wifi_password(ctx)
-        else:
-            settings_image = self._render_settings(ctx)
+                return self._render_wifi(ctx)
+            return self._render_wifi_password(ctx)
+        if self._page_mode == _PAGE_MAINTENANCE:
+            return self._render_maintenance(ctx)
+        return self._render_settings(ctx)
+
+    def update(self, ctx: AppContext) -> None:
+        settings_image = self._render_current_page(ctx)
 
         if self._overlay_mode == _OVERLAY_BLUETOOTH_QR:
             self._refresh_bluetooth_qr(ctx)
@@ -301,7 +352,7 @@ class SettingsState(BaseState):
             if self._overlay_mode == _OVERLAY_RESET_CONFIRM:
                 settings_image = self._render_reset_overlay(ctx, settings_image)
             else:
-                settings_image = self._render_settings(ctx)
+                settings_image = self._render_current_page(ctx)
         elif self._overlay_mode == _OVERLAY_WIFI_FORGET_CONFIRM:
             settings_image = self._render_wifi_forget_overlay(ctx, settings_image)
         elif self._overlay_mode == _OVERLAY_CALIBRATION_WARNING:
@@ -321,64 +372,55 @@ class SettingsState(BaseState):
         except Exception:
             brightness = 5
             volume = 50
-        ip_address = get_primary_ipv4()
-        try:
-            branch = (
-                subprocess.run(
-                    ["git", "rev-parse", "--abbrev-ref", "HEAD"],
-                    capture_output=True,
-                    text=True,
-                    check=True,
-                )
-                .stdout.strip()
+        font8 = ctx.assets.font8
+        for idx, item in enumerate(SETTINGS_ITEMS):
+            y = idx * SETTINGS_ITEM_HEIGHT
+            self._draw_row(
+                draw,
+                y,
+                item["name"],
+                idx == ctx.setting_select_index,
+                font8,
             )
-            if branch == "release":
-                version = (
-                    subprocess.run(
-                        ["git", "describe", "--tags", "--abbrev=0"],
-                        capture_output=True,
-                        text=True,
-                        check=True,
-                    )
-                    .stdout.strip()
+            if idx == SETTINGS_BRIGHTNESS_INDEX:
+                self._draw_level_boxes(
+                    draw, y, SETTINGS_ITEM_HEIGHT, 10, brightness
                 )
-            else:
-                version = "v100.0.0"
-        except Exception:
-            version = "v100.0.0"
-        try:
-            device_path = os.path.join(os.getcwd(), "device.json")
-            with open(device_path, "r", encoding="utf-8") as f:
-                device_data = json.load(f)
-            device_name = device_data.get("name", "-") or "-"
-        except Exception:
-            device_name = "-"
+            elif idx == SETTINGS_VOLUME_INDEX:
+                volume_level = _volume_raw_to_level(volume)
+                self._draw_level_boxes(
+                    draw, y, SETTINGS_ITEM_HEIGHT, 10, volume_level
+                )
+        self._draw_footer(settings_image, draw, ctx, "SETTINGS")
+        return settings_image
 
-        item_height = SETTINGS_ITEM_HEIGHT
-        text_y_offset = (item_height - 8) // 2
+    def _render_about(self, ctx):
+        image = Image.new("RGB", (128, 160), (0, 0, 0))
+        draw = ImageDraw.Draw(image)
+        ip_address = get_primary_ipv4()
+        version = _read_release_version()
+        # Re-read every frame: a remote rename through the Supabase patch path
+        # can change device.json["name"] while this page is open.
+        device_name = _read_device_name()
+
         font8 = ctx.assets.font8
         wifi_icon = ctx.assets.wifi_icon
-        for idx, item in enumerate(SETTINGS_ITEMS):
-            y = idx * item_height
-            ty = y + text_y_offset
-            focused = idx == ctx.setting_select_index
-            text_color = (0, 0, 0) if focused else (255, 255, 255)
-            if focused:
-                draw.rectangle(
-                    (0, y, 127, y + item_height - 1), fill=(255, 255, 255)
-                )
-            label_x = 2
+        for idx, item in enumerate(ABOUT_ITEMS):
+            y = idx * SETTINGS_ITEM_HEIGHT
             if item["name"] == "IP":
                 color = _settings_wifi_icon_color(ctx)
-                icon_rgba = wifi_icon.convert("RGBA")
-                tinted = _tint_icon_rgba(icon_rgba, color)
-                icon_y = y + (item_height - wifi_icon.size[1]) // 2
-                icon_x = 2 + 12 + 2
-                settings_image.paste(
-                    tinted.convert("RGB"), (icon_x, icon_y), tinted.split()[3]
+                tinted = _tint_icon_rgba(wifi_icon.convert("RGBA"), color)
+                icon_y = y + (SETTINGS_ITEM_HEIGHT - wifi_icon.size[1]) // 2
+                image.paste(
+                    tinted.convert("RGB"), (2 + 12 + 2, icon_y), tinted.split()[3]
                 )
-            _draw_settings_label(
-                draw, label_x, ty, item["name"], text_color, font8
+            ty = y + (SETTINGS_ITEM_HEIGHT - 8) // 2
+            text_color = self._draw_row(
+                draw,
+                y,
+                item["name"],
+                idx == self._about_selected_index,
+                font8,
             )
             if item["name"] == "Name":
                 font_6x8 = ctx.assets.font_6x8
@@ -403,9 +445,6 @@ class SettingsState(BaseState):
                     fill=text_color,
                     font=font_6x8,
                 )
-            elif item["name"] == "Volumn":
-                volume_level = _volume_raw_to_level(volume)
-                self._draw_level_boxes(draw, y, item_height, 10, volume_level)
             elif item["name"] == "IP":
                 text_width = len(ip_address) * 6
                 draw.text(
@@ -422,35 +461,27 @@ class SettingsState(BaseState):
                     fill=text_color,
                     font=font8,
                 )
-        self._draw_footer(settings_image, draw, ctx, "SETTINGS")
-        return settings_image
+        self._draw_footer(image, draw, ctx, "ABOUT")
+        return image
 
-    def _render_display(self, ctx):
+    def _render_maintenance(self, ctx):
         image = Image.new("RGB", (128, 160), (0, 0, 0))
         draw = ImageDraw.Draw(image)
         font = ctx.assets.font8
         device_info = ctx.get_device_info() or {}
-        level = clamp_brightness_level(device_info.get("brightness", 5))
         status = self._calibration.status if self._calibration is not None else None
         if status is not None and status.state == "running":
             return Image.new("RGB", (128, 160), (255, 255, 255))
-        for idx, item in enumerate(DISPLAY_ITEMS):
+        for idx, item in enumerate(MAINTENANCE_ITEMS):
             y = idx * SETTINGS_ITEM_HEIGHT
-            focused = idx == self._display_selected_index
-            color = (0, 0, 0) if focused else (255, 255, 255)
-            if focused:
-                draw.rectangle((0, y, 127, y + SETTINGS_ITEM_HEIGHT - 1), fill=(255, 255, 255))
-            _draw_settings_label(
+            color = self._draw_row(
                 draw,
-                2,
-                y + (SETTINGS_ITEM_HEIGHT - 8) // 2,
+                y,
                 item["name"],
-                color,
+                idx == self._maintenance_selected_index,
                 font,
             )
-            if item["name"] == "Brightness":
-                self._draw_level_boxes(draw, y, SETTINGS_ITEM_HEIGHT, 10, level)
-            elif item["name"] == "Calibration":
+            if item["name"] == "Calibration":
                 calibration = load_calibration_state(device_info)
                 label = "DONE" if calibration else "START"
                 text_width = draw.textbbox((0, 0), label, font=font)[2]
@@ -460,9 +491,12 @@ class SettingsState(BaseState):
                     fill=color,
                     font=font,
                 )
+        # Below two 18px rows of list, above the footer band.
         if self._calibration_notice:
-            draw.text((2, 76), self._calibration_notice[:20], fill=(255, 160, 0), font=font)
-        self._draw_footer(image, draw, ctx, "DISPLAY")
+            self._draw_centered_settings_label(
+                draw, 56, self._calibration_notice[:20], (255, 160, 0), font
+            )
+        self._draw_footer(image, draw, ctx, "MAINTENANCE")
         return image
 
     def _render_calibration_warning(self, ctx, background):
@@ -474,7 +508,7 @@ class SettingsState(BaseState):
         # Hardware notice: one strong band, then short centered instructions.
         draw.rectangle((0, 0, 127, 18), fill=accent)
         self._draw_centered_settings_label(
-            draw, 5, "DISPLAY CALIBRATION", (0, 0, 0), font
+            draw, 5, "SCREEN CALIBRATION", (0, 0, 0), font
         )
         draw.polygon(((64, 25), (54, 45), (74, 45)), fill=accent)
         draw.rectangle((63, 31, 64, 38), fill=(0, 0, 0))
@@ -492,7 +526,7 @@ class SettingsState(BaseState):
         self._draw_centered_settings_label(
             draw, 120, "A START   B BACK", (180, 180, 180), font
         )
-        self._draw_footer(image, draw, ctx, "DISPLAY")
+        self._draw_footer(image, draw, ctx, "MAINTENANCE")
         return image
 
     def _render_calibration_success(self, ctx, background):
@@ -503,7 +537,7 @@ class SettingsState(BaseState):
 
         draw.rectangle((0, 0, 127, 18), fill=accent)
         self._draw_centered_settings_label(
-            draw, 5, "DISPLAY CALIBRATION", (0, 0, 0), font
+            draw, 5, "SCREEN CALIBRATION", (0, 0, 0), font
         )
 
         draw.ellipse((50, 25, 78, 53), outline=accent, width=2)
@@ -521,7 +555,7 @@ class SettingsState(BaseState):
         self._draw_centered_settings_label(
             draw, 120, "A MAIN MENU", (180, 180, 180), font
         )
-        self._draw_footer(image, draw, ctx, "DISPLAY")
+        self._draw_footer(image, draw, ctx, "MAINTENANCE")
         return image
 
     @staticmethod
@@ -556,31 +590,35 @@ class SettingsState(BaseState):
         )
         self._calibration.start(prior_raw)
 
-    def _handle_display_input(self, ctx, buttons):
+    def _handle_maintenance_input(self, ctx, buttons):
         status = self._calibration.status if self._calibration is not None else None
         if status is not None and status.state == "running":
             if buttons.get("btn_b") or buttons.get("btn_home"):
                 self._calibration.cancel()
             return
         if buttons.get("btn_a"):
-            if self._display_selected_index == 1:
+            if self._maintenance_selected_index == SETTINGS_MAINTENANCE_CALIBRATION_INDEX:
                 self._overlay_mode = _OVERLAY_CALIBRATION_WARNING
+            elif self._maintenance_selected_index == SETTINGS_MAINTENANCE_RESET_INDEX:
+                self._close_reset_overlay()
+                self._overlay_mode = _OVERLAY_RESET_CONFIRM
             return
         if buttons.get("btn_up"):
-            self._display_selected_index = max(0, self._display_selected_index - 1)
+            self._maintenance_selected_index = max(
+                0, self._maintenance_selected_index - 1
+            )
         elif buttons.get("btn_down"):
-            self._display_selected_index = min(len(DISPLAY_ITEMS) - 1, self._display_selected_index + 1)
-        elif buttons.get("btn_left") or buttons.get("btn_right"):
-            if self._display_selected_index != 0:
-                return
-            info = ctx.get_device_info() or {}
-            current = clamp_brightness_level(info.get("brightness", 5))
-            delta = -1 if buttons.get("btn_left") else 1
-            setter = getattr(ctx, "set_brightness_level", None)
-            if setter is not None:
-                setter(max(0, min(9, current + delta)))
-            else:
-                ctx.set_brightness(max(0, min(9, current + delta)))
+            self._maintenance_selected_index = min(
+                len(MAINTENANCE_ITEMS) - 1, self._maintenance_selected_index + 1
+            )
+
+    def _handle_about_input(self, ctx, buttons):
+        if buttons.get("btn_up"):
+            self._about_selected_index = max(0, self._about_selected_index - 1)
+        elif buttons.get("btn_down"):
+            self._about_selected_index = min(
+                len(ABOUT_ITEMS) - 1, self._about_selected_index + 1
+            )
 
     def _render_connectivity(self, ctx):
         image = Image.new("RGB", (128, 160), (0, 0, 0))
@@ -607,12 +645,7 @@ class SettingsState(BaseState):
             actual_index = start + visible_index
             y = visible_index * SETTINGS_ITEM_HEIGHT
             focused = actual_index == selected_index
-            if focused:
-                draw.rectangle(
-                    (0, y, 127, y + SETTINGS_ITEM_HEIGHT - 1),
-                    fill=(255, 255, 255),
-                )
-            text_color = (0, 0, 0) if focused else (255, 255, 255)
+            text_color = self._draw_row_background(draw, y, focused)
             if row["type"] == "scan":
                 label = "SCANNING" if snapshot.get("is_scan") else "SCAN"
                 _draw_settings_label(
@@ -658,12 +691,7 @@ class SettingsState(BaseState):
             actual_index = start + visible_index
             y = visible_index * SETTINGS_ITEM_HEIGHT
             focused = actual_index == selected_index
-            if focused:
-                draw.rectangle(
-                    (0, y, 127, y + SETTINGS_ITEM_HEIGHT - 1),
-                    fill=(255, 255, 255),
-                )
-            color = (0, 0, 0) if focused else (255, 255, 255)
+            color = self._draw_row_background(draw, y, focused)
             if row["type"] in {"current", "remembered"}:
                 dot_color = (0, 255, 0) if row["type"] == "current" else (96, 96, 96)
                 self._draw_status_dot(
@@ -880,22 +908,38 @@ class SettingsState(BaseState):
     @staticmethod
     def _draw_simple_rows(draw, items, selected_index, font):
         for idx, item in enumerate(items):
-            y = idx * SETTINGS_ITEM_HEIGHT
-            focused = idx == selected_index
-            if focused:
-                draw.rectangle(
-                    (0, y, 127, y + SETTINGS_ITEM_HEIGHT - 1),
-                    fill=(255, 255, 255),
-                )
-            color = (0, 0, 0) if focused else (255, 255, 255)
-            _draw_settings_label(
+            SettingsState._draw_row(
                 draw,
-                2,
-                y + (SETTINGS_ITEM_HEIGHT - 8) // 2,
+                idx * SETTINGS_ITEM_HEIGHT,
                 item["name"],
-                color,
+                idx == selected_index,
                 font,
             )
+
+    @staticmethod
+    def _draw_row_background(draw, y, focused):
+        """Paint the focus highlight and return the row's text color."""
+        if focused:
+            draw.rectangle(
+                (0, y, 127, y + SETTINGS_ITEM_HEIGHT - 1),
+                fill=(255, 255, 255),
+            )
+            return (0, 0, 0)
+        return (255, 255, 255)
+
+    @staticmethod
+    def _draw_row(draw, y, label, focused, font):
+        color = SettingsState._draw_row_background(draw, y, focused)
+        _draw_settings_label(
+            draw,
+            2,
+            y + (SETTINGS_ITEM_HEIGHT - 8) // 2,
+            label,
+            color,
+            font,
+        )
+        return color
+
 
     @staticmethod
     def _draw_footer(image, draw, ctx, title):
@@ -904,6 +948,7 @@ class SettingsState(BaseState):
             (24, 128),
             ctx.assets.settings_icon.convert("RGBA"),
         )
+        # Footer titles sit on the left 64px panel, matching the main menu.
         width = len(title) * 6
         draw.text(
             (max(0, int((64 - width) / 2)), 152),
@@ -1415,18 +1460,21 @@ class SettingsState(BaseState):
             if self._calibration is not None and self._calibration.status.state == "running":
                 self._calibration.cancel()
                 return
-            if self._page_mode == _PAGE_DISPLAY:
+            if self._page_mode == _PAGE_ABOUT:
                 self._page_mode = _PAGE_SETTINGS
-                ctx.setting_select_index = SETTINGS_DISPLAY_INDEX
+                ctx.setting_select_index = SETTINGS_ABOUT_INDEX
+            elif self._page_mode == _PAGE_MAINTENANCE:
+                self._page_mode = _PAGE_SETTINGS
+                ctx.setting_select_index = SETTINGS_MAINTENANCE_INDEX
             elif self._page_mode == _PAGE_CONTROLLERS:
                 self._page_mode = _PAGE_CONNECTIVITY
-                self._connectivity_select_index = 1
+                self._connectivity_select_index = 0
             elif self._page_mode == _PAGE_WIFI_PASSWORD:
                 self._reset_wifi_character_repeat()
                 self._page_mode = _PAGE_WIFI
             elif self._page_mode == _PAGE_WIFI:
                 self._page_mode = _PAGE_CONNECTIVITY
-                self._connectivity_select_index = 2
+                self._connectivity_select_index = 1
             elif self._page_mode == _PAGE_CONNECTIVITY:
                 self._page_mode = _PAGE_SETTINGS
                 ctx.setting_select_index = SETTINGS_CONNECTIVITY_INDEX
@@ -1442,8 +1490,10 @@ class SettingsState(BaseState):
             self._handle_wifi_password_input(ctx, buttons)
         elif self._page_mode == _PAGE_CONNECTIVITY:
             self._handle_connectivity_input(ctx, buttons)
-        elif self._page_mode == _PAGE_DISPLAY:
-            self._handle_display_input(ctx, buttons)
+        elif self._page_mode == _PAGE_MAINTENANCE:
+            self._handle_maintenance_input(ctx, buttons)
+        elif self._page_mode == _PAGE_ABOUT:
+            self._handle_about_input(ctx, buttons)
         else:
             self._handle_settings_input(ctx, buttons)
 
@@ -1456,8 +1506,6 @@ class SettingsState(BaseState):
     def _handle_connectivity_input(self, ctx, buttons):
         if buttons.get("btn_a"):
             if self._connectivity_select_index == 0:
-                self._open_bluetooth_qr(ctx)
-            elif self._connectivity_select_index == 1:
                 self._enter_controllers(ctx)
             else:
                 self._enter_wifi(ctx)
@@ -1638,50 +1686,60 @@ class SettingsState(BaseState):
         if started and row["type"] == "result":
             self._controller_selected_key = f"controller:{row['mac']}"
 
-    def _handle_settings_input(self, ctx, buttons):
-        if (
-            buttons.get("btn_a")
-            and ctx.setting_select_index == SETTINGS_CONNECTIVITY_INDEX
-        ):
+    def _adjust_brightness(self, ctx, delta):
+        info = ctx.get_device_info() or {}
+        current = clamp_brightness_level(info.get("brightness", 5))
+        target = max(0, min(9, current + delta))
+        setter = getattr(ctx, "set_brightness_level", None)
+        if setter is not None:
+            setter(target)
+        else:
+            ctx.set_brightness(target)
+
+    def _adjust_volume(self, ctx, delta):
+        info = ctx.get_device_info() or {}
+        try:
+            raw_volume = int(info.get("volume", 50))
+        except (TypeError, ValueError):
+            raw_volume = 50
+        level = _volume_raw_to_level(raw_volume)
+        target = _clamp(level + delta, 0, len(VOLUME_LEVEL_VALUES) - 1)
+        ctx.set_volume(_volume_level_to_raw(target))
+
+    def _open_settings_row(self, ctx, idx):
+        if idx == SETTINGS_APP_CONNECTION_INDEX:
+            self._open_bluetooth_qr(ctx)
+        elif idx == SETTINGS_ABOUT_INDEX:
+            self._page_mode = _PAGE_ABOUT
+            self._about_selected_index = 0
+        elif idx == SETTINGS_CONNECTIVITY_INDEX:
             self._page_mode = _PAGE_CONNECTIVITY
             self._connectivity_select_index = 0
-        elif (
-            buttons.get("btn_a")
-            and ctx.setting_select_index == SETTINGS_DISPLAY_INDEX
-        ):
-            self._page_mode = _PAGE_DISPLAY
-            self._display_selected_index = 0
-        elif (
-            buttons.get("btn_a")
-            and ctx.setting_select_index == SETTINGS_RESET_DEVICE_INDEX
-        ):
-            self._close_reset_overlay()
-            self._overlay_mode = _OVERLAY_RESET_CONFIRM
-        elif buttons.get("btn_left"):
-            idx = ctx.setting_select_index
-            di = ctx.get_device_info()
-            if idx == 3:
-                raw_volume = int(di.get("volume", "50"))
-                level = _volume_raw_to_level(raw_volume)
-                ctx.set_volume(_volume_level_to_raw(max(0, level - 1)))
-            elif idx == 4:
-                return
-        elif buttons.get("btn_right"):
-            idx = ctx.setting_select_index
-            di = ctx.get_device_info()
-            if idx == 3:
-                raw_volume = int(di.get("volume", "50"))
-                level = _volume_raw_to_level(raw_volume)
-                ctx.set_volume(_volume_level_to_raw(min(len(VOLUME_LEVEL_VALUES) - 1, level + 1)))
-            elif idx == 4:
-                return
+        elif idx == SETTINGS_MAINTENANCE_INDEX:
+            self._page_mode = _PAGE_MAINTENANCE
+            self._maintenance_selected_index = 0
+
+    # Root rows whose value is adjustable in place with left/right.
+    _ROOT_ROW_ADJUSTERS = {
+        SETTINGS_BRIGHTNESS_INDEX: _adjust_brightness,
+        SETTINGS_VOLUME_INDEX: _adjust_volume,
+    }
+
+    def _handle_settings_input(self, ctx, buttons):
+        idx = ctx.setting_select_index
+        if buttons.get("btn_a"):
+            self._open_settings_row(ctx, idx)
+        elif buttons.get("btn_left") or buttons.get("btn_right"):
+            adjuster = self._ROOT_ROW_ADJUSTERS.get(idx)
+            if adjuster is not None:
+                adjuster(self, ctx, 1 if buttons.get("btn_right") else -1)
         elif buttons.get("btn_up"):
             ctx.setting_select_index = max(
                 SETTINGS_FIRST_SELECTABLE_INDEX,
-                ctx.setting_select_index - 1,
+                idx - 1,
             )
         elif buttons.get("btn_down"):
             ctx.setting_select_index = min(
-                SETTINGS_RESET_DEVICE_INDEX,
-                ctx.setting_select_index + 1,
+                SETTINGS_LAST_SELECTABLE_INDEX,
+                idx + 1,
             )

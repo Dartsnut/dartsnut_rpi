@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+
 from types import SimpleNamespace
 
 from PIL import Image, ImageDraw, ImageFont
@@ -138,48 +140,184 @@ class _WifiController:
             )
 
 
+def _open_root_row(ctx, state, index):
+    ctx.setting_select_index = index
+    state.handle_input(ctx, {"btn_a": True})
+
+
 def _open_connectivity(ctx, state):
-    ctx.setting_select_index = 5
+    _open_root_row(ctx, state, ssettings.SETTINGS_CONNECTIVITY_INDEX)
+
+
+def _open_about(ctx, state):
+    _open_root_row(ctx, state, ssettings.SETTINGS_ABOUT_INDEX)
+
+
+def _open_maintenance(ctx, state):
+    _open_root_row(ctx, state, ssettings.SETTINGS_MAINTENANCE_INDEX)
+
+
+def _open_calibration_warning(ctx, state):
+    _open_maintenance(ctx, state)
     state.handle_input(ctx, {"btn_a": True})
 
 
-def _open_display(ctx, state):
-    ctx.setting_select_index = 4
-    state.handle_input(ctx, {"btn_a": True})
-
-
-def test_settings_display_submenu_and_brightness_level():
-    ctx = _Ctx()
-    ctx.set_brightness_level = lambda level: ctx.brightness_calls.append(level)
-    state = SettingsState()
-
-    _open_display(ctx, state)
-    state.handle_input(ctx, {"btn_right": True})
-
-    assert ctx.brightness_calls == [9]
-    state.handle_input(ctx, {"btn_down": True})
-    state.handle_input(ctx, {"btn_a": True})
-    assert state.consumes_btn_b_for_overlay(ctx) is True
-    state.handle_input(ctx, {"btn_b": True})
-    assert state.consumes_btn_b_for_overlay(ctx) is False
-
-
-def test_display_submenu_uses_two_even_rows():
+def test_settings_root_rows_use_fixed_eighteen_pixel_height():
     assert ssettings.SETTINGS_ITEM_HEIGHT == 18
+    assert len(ssettings.SETTINGS_ITEMS) == 6
     ctx = _Ctx()
     state = SettingsState()
-    _open_display(ctx, state)
 
     state.update(ctx)
     first = ctx.display.frame
+    # row 0 (Brightness) focused, row 1 starts at y=18
     assert first.getpixel((0, 0)) == (255, 255, 255)
     assert first.getpixel((0, 17)) == (255, 255, 255)
+    assert first.getpixel((0, 18)) == (0, 0, 0)
 
     state.handle_input(ctx, {"btn_down": True})
     state.update(ctx)
     second = ctx.display.frame
+    assert second.getpixel((0, 0)) == (0, 0, 0)
     assert second.getpixel((0, 18)) == (255, 255, 255)
     assert second.getpixel((0, 35)) == (255, 255, 255)
+
+
+def _highlighted_rows(state, ctx, row_count):
+    """Return the row indices whose 18px band starts white on the left edge."""
+    state.update(ctx)
+    frame = ctx.display.frame
+    return [
+        row
+        for row in range(row_count)
+        if frame.getpixel((0, row * ssettings.SETTINGS_ITEM_HEIGHT))
+        == (255, 255, 255)
+    ]
+
+
+def test_settings_highlight_follows_the_selection_on_every_list_page():
+    # Root: six rows, one band, and it tracks setting_select_index.
+    for index in range(len(ssettings.SETTINGS_ITEMS)):
+        ctx = _Ctx()
+        state = SettingsState()
+        ctx.setting_select_index = index
+
+        assert _highlighted_rows(state, ctx, len(ssettings.SETTINGS_ITEMS)) == [index]
+
+    # About: three rows rooted at ABOUT_ITEMS.
+    ctx = _Ctx()
+    state = SettingsState()
+    _open_about(ctx, state)
+    for index in range(len(ssettings.ABOUT_ITEMS)):
+        state._about_selected_index = index
+
+        assert _highlighted_rows(state, ctx, len(ssettings.ABOUT_ITEMS)) == [index]
+
+    # Maintenance: two rows rooted at MAINTENANCE_ITEMS.
+    ctx = _Ctx()
+    state = SettingsState()
+    _open_maintenance(ctx, state)
+    for index in range(len(ssettings.MAINTENANCE_ITEMS)):
+        state._maintenance_selected_index = index
+
+        assert _highlighted_rows(state, ctx, len(ssettings.MAINTENANCE_ITEMS)) == [index]
+
+
+def test_settings_action_rows_ignore_left_and_right():
+    """Only Brightness and Volume are adjustable in place."""
+    action_indexes = (
+        ssettings.SETTINGS_APP_CONNECTION_INDEX,
+        ssettings.SETTINGS_ABOUT_INDEX,
+        ssettings.SETTINGS_CONNECTIVITY_INDEX,
+        ssettings.SETTINGS_MAINTENANCE_INDEX,
+    )
+
+    for index in action_indexes:
+        ctx = _Ctx()
+        state = SettingsState()
+        ctx.setting_select_index = index
+
+        state.handle_input(ctx, {"btn_right": True})
+        state.handle_input(ctx, {"btn_left": True})
+
+        assert ctx.brightness_calls == []
+        assert ctx.volume_calls == []
+        assert state._page_mode == "settings"
+        assert ctx.setting_select_index == index
+
+
+def test_settings_root_brightness_row_adjusts_in_place():
+    ctx = _Ctx()
+    state = SettingsState()
+
+    state.handle_input(ctx, {"btn_right": True})
+    assert ctx.brightness_calls[-1] == 9
+
+    state.handle_input(ctx, {"btn_left": True})
+    assert ctx.brightness_calls[-1] == 8
+
+    # row 1 is Volume, and stays on the root page
+    state.handle_input(ctx, {"btn_down": True})
+    state.handle_input(ctx, {"btn_right": True})
+    assert ctx.volume_calls[-1] == 100
+    assert state._page_mode == "settings"
+
+
+def test_settings_app_connection_row_opens_bluetooth_qr():
+    ctx = _Ctx()
+    state = SettingsState()
+
+    _open_root_row(ctx, state, ssettings.SETTINGS_APP_CONNECTION_INDEX)
+
+    assert state._overlay_mode == ssettings._OVERLAY_BLUETOOTH_QR
+    assert state._page_mode == "settings"
+    state.handle_input(ctx, {"btn_b": True})
+    assert state._overlay_mode is None
+
+
+def test_settings_about_page_shows_three_rows_and_rereads_device_name(tmp_path):
+    ctx = _Ctx()
+    state = SettingsState()
+    device_json = tmp_path / "device.json"
+    device_json.write_text('{"name": "First"}', encoding="utf-8")
+
+    monkeypatch_cwd = os.getcwd()
+    os.chdir(tmp_path)
+    try:
+        _open_about(ctx, state)
+        assert state._page_mode == "about"
+
+        state.update(ctx)
+        assert ctx.display.frame.getpixel((0, 0)) == (255, 255, 255)
+
+        # A remote rename while the page is open must show up on the next frame.
+        device_json.write_text('{"name": "Renamed"}', encoding="utf-8")
+        assert ssettings._read_device_name() == "Renamed"
+    finally:
+        os.chdir(monkeypatch_cwd)
+
+    state.handle_input(ctx, {"btn_down": True})
+    state.handle_input(ctx, {"btn_down": True})
+    state.handle_input(ctx, {"btn_down": True})
+    assert state._about_selected_index == 2
+    state.handle_input(ctx, {"btn_b": True})
+    assert state._page_mode == "settings"
+    assert ctx.setting_select_index == ssettings.SETTINGS_ABOUT_INDEX
+
+
+def test_settings_maintenance_page_holds_calibration_and_reset():
+    ctx = _Ctx()
+    state = SettingsState()
+
+    _open_maintenance(ctx, state)
+    assert state._page_mode == "maintenance"
+
+    state.update(ctx)
+    assert ctx.display.frame.getpixel((0, 0)) == (255, 255, 255)
+
+    state.handle_input(ctx, {"btn_b": True})
+    assert state._page_mode == "settings"
+    assert ctx.setting_select_index == ssettings.SETTINGS_MAINTENANCE_INDEX
 
 
 def test_calibration_success_overlay_appears_and_a_returns_main(monkeypatch):
@@ -233,7 +371,6 @@ def test_calibration_success_overlay_appears_and_a_returns_main(monkeypatch):
 
 def _open_controllers(ctx, state):
     _open_connectivity(ctx, state)
-    state.handle_input(ctx, {"btn_down": True})
     state.handle_input(ctx, {"btn_a": True})
 
 
@@ -249,7 +386,7 @@ class _Ctx:
 
     def __init__(self):
         self.transitions = []
-        self.setting_select_index = 3
+        self.setting_select_index = 0
         self._device_info = {"brightness": "9", "volume": "90", "model": "PixelDart"}
         self.reset_called = 0
         # What the next reset_device() call returns; "" models a call that
@@ -311,7 +448,8 @@ class _Ctx:
 
 
 def _open_reset_overlay(ctx, state):
-    ctx.setting_select_index = 6
+    _open_maintenance(ctx, state)
+    state.handle_input(ctx, {"btn_down": True})
     state.handle_input(ctx, {"btn_a": True})
 
 
@@ -465,8 +603,7 @@ def test_settings_bluetooth_qr_uses_local_name_and_btn_b_dismisses(monkeypatch):
         lambda local_name, **kwargs: captured.append((local_name, kwargs)) or qr_surface,
     )
 
-    _open_connectivity(ctx, state)
-    state.handle_input(ctx, {"btn_a": True})
+    _open_root_row(ctx, state, ssettings.SETTINGS_APP_CONNECTION_INDEX)
     assert captured == [("PixelDart-eeff", {"supabase_connected": False, "device_id": ""})]
     assert state.consumes_btn_b_for_overlay(ctx) is True
 
@@ -505,8 +642,7 @@ def test_settings_bluetooth_qr_refreshes_when_supabase_connects(monkeypatch):
         or Image.new("RGB", (128, 128), "white"),
     )
 
-    _open_connectivity(ctx, state)
-    state.handle_input(ctx, {"btn_a": True})
+    _open_root_row(ctx, state, ssettings.SETTINGS_APP_CONNECTION_INDEX)
     sync_state["connected"] = True
     state.update(ctx)
 
@@ -542,8 +678,7 @@ def test_settings_bluetooth_qr_home_dismisses(monkeypatch):
         lambda local_name, **kwargs: Image.new("RGB", (128, 128), "white"),
     )
 
-    _open_connectivity(ctx, state)
-    state.handle_input(ctx, {"btn_a": True})
+    _open_root_row(ctx, state, ssettings.SETTINGS_APP_CONNECTION_INDEX)
     state.handle_input(ctx, {"btn_home": True})
 
     assert state.consumes_btn_b_for_overlay(ctx) is False
@@ -555,8 +690,7 @@ def test_settings_bluetooth_unavailable_still_opens_dismissible_overlay(monkeypa
     state = SettingsState()
     monkeypatch.setattr(ssettings, "resolve_bluetooth_local_name", lambda device_info: None)
 
-    _open_connectivity(ctx, state)
-    state.handle_input(ctx, {"btn_a": True})
+    _open_root_row(ctx, state, ssettings.SETTINGS_APP_CONNECTION_INDEX)
 
     assert state.consumes_btn_b_for_overlay(ctx) is True
     assert state._bluetooth_qr_surface is None
@@ -576,19 +710,41 @@ def test_settings_btn_b_or_home_from_main_goes_to_menu():
     assert ctx.transitions[-1] == "MenuState"
 
 
-def test_settings_brightness_and_volume_adjustments_left_right():
+def test_settings_up_down_clamps_index():
     ctx = _Ctx()
     state = SettingsState()
 
-    _open_display(ctx, state)
+    ctx.setting_select_index = 0
+    state.handle_input(ctx, {"btn_up": True})
+    assert ctx.setting_select_index == 0
+
+    ctx.setting_select_index = 1
+    state.handle_input(ctx, {"btn_up": True})
+    assert ctx.setting_select_index == 0
+
+    ctx.setting_select_index = 5
+    state.handle_input(ctx, {"btn_down": True})
+    assert ctx.setting_select_index == 5
+
+    ctx.setting_select_index = 4
+    state.handle_input(ctx, {"btn_down": True})
+    assert ctx.setting_select_index == 5
+
+
+def test_settings_brightness_and_volume_clamp_at_both_ends():
+    ctx = _Ctx()
+    state = SettingsState()
+    ctx.set_brightness_level = lambda level: ctx.brightness_calls.append(level)
+
+    ctx._device_info["brightness"] = "9"
     state.handle_input(ctx, {"btn_right": True})
     assert ctx.brightness_calls[-1] == 9
 
+    ctx._device_info["brightness"] = "0"
     state.handle_input(ctx, {"btn_left": True})
-    assert ctx.brightness_calls[-1] == 8
+    assert ctx.brightness_calls[-1] == 0
 
-    state.handle_input(ctx, {"btn_b": True})
-    ctx.setting_select_index = 3
+    ctx.setting_select_index = ssettings.SETTINGS_VOLUME_INDEX
     ctx._device_info["volume"] = "90"
     state.handle_input(ctx, {"btn_left": True})
     assert ctx.volume_calls[-1] == 80
@@ -597,37 +753,29 @@ def test_settings_brightness_and_volume_adjustments_left_right():
     state.handle_input(ctx, {"btn_right": True})
     assert ctx.volume_calls[-1] == 100
 
+    ctx._device_info["volume"] = "0"
+    state.handle_input(ctx, {"btn_left": True})
+    assert ctx.volume_calls[-1] == 0
 
-def test_settings_up_down_clamps_index():
+
+def test_settings_connectivity_page_lists_controllers_and_wifi():
     ctx = _Ctx()
     state = SettingsState()
+    _open_connectivity(ctx, state)
 
-    ctx.setting_select_index = 3
-    state.handle_input(ctx, {"btn_up": True})
-    assert ctx.setting_select_index == 3
+    state.update(ctx)
+    assert ctx.display.frame.getpixel((0, 0)) == (255, 255, 255)
 
-    ctx.setting_select_index = 4
-    state.handle_input(ctx, {"btn_up": True})
-    assert ctx.setting_select_index == 3
-
-    ctx.setting_select_index = 6
     state.handle_input(ctx, {"btn_down": True})
-    assert ctx.setting_select_index == 6
-
-    ctx.setting_select_index = 5
-    state.handle_input(ctx, {"btn_down": True})
-    assert ctx.setting_select_index == 6
+    state.update(ctx)
+    assert ctx.display.frame.getpixel((0, 18)) == (255, 255, 255)
 
 
 def test_settings_connectivity_and_controller_navigation():
     ctx = _Ctx()
     state = SettingsState()
 
-    _open_connectivity(ctx, state)
-    assert state._page_mode == "connectivity"
-
-    state.handle_input(ctx, {"btn_down": True})
-    state.handle_input(ctx, {"btn_a": True})
+    _open_controllers(ctx, state)
     assert state._page_mode == "controllers"
     assert ctx.bluetooth_controller.refresh_calls == 1
 
@@ -635,7 +783,8 @@ def test_settings_connectivity_and_controller_navigation():
     assert state._page_mode == "connectivity"
     state.handle_input(ctx, {"btn_b": True})
     assert state._page_mode == "settings"
-    assert ctx.setting_select_index == 5
+    assert ctx.setting_select_index == ssettings.SETTINGS_CONNECTIVITY_INDEX
+    assert state._connectivity_select_index == 0
 
 
 def test_settings_home_from_submenu_goes_to_main_menu():
@@ -919,8 +1068,7 @@ def test_bluetooth_qr_render_replaces_only_main_surface(monkeypatch):
     )
     monkeypatch.setattr(ssettings, "_create_connection_qr_surface", lambda local_name, **kwargs: qr_surface)
 
-    _open_connectivity(ctx, state)
-    state.handle_input(ctx, {"btn_a": True})
+    _open_root_row(ctx, state, ssettings.SETTINGS_APP_CONNECTION_INDEX)
     state.update(ctx)
 
     frame = ctx.display.frame
@@ -937,7 +1085,6 @@ def test_bluetooth_qr_render_replaces_only_main_surface(monkeypatch):
 def _open_wifi(ctx, state):
     _open_connectivity(ctx, state)
     state.handle_input(ctx, {"btn_down": True})
-    state.handle_input(ctx, {"btn_down": True})
     state.handle_input(ctx, {"btn_a": True})
 
 
@@ -952,7 +1099,7 @@ def test_settings_wifi_navigation_starts_scan_and_returns_to_connectivity():
 
     state.handle_input(ctx, {"btn_b": True})
     assert state._page_mode == "connectivity"
-    assert state._connectivity_select_index == 2
+    assert state._connectivity_select_index == 1
 
 
 def test_wifi_password_editor_cycles_moves_trims_and_connects():
