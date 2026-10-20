@@ -18,6 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - feat: remove the local reset sequence — the factory-field wipe, the apps-directory clear, the user-data reset, the API token deletion, and the Wi-Fi forget are no longer part of a reset
 - feat: restructure the settings menu into six flat rows — Brightness, Volume, App Connection (Bluetooth QR), About Device (name/IP/version), Connectivity (Controllers/WiFi), and Maintenance (Calibration/Reset device) — with rows kept at their previous 18px height
 - feat: make Brightness and Volume adjustable directly on the settings list and move Calibration behind Maintenance, replacing the former Display submenu, with both calibration screens titled "SCREEN CALIBRATION"
+- feat: flatten the settings root into seven rows — Name, IP and Version become read-only rows at the top, Volume and Brightness stay adjustable in place, and the About Device page is gone
+- feat: rename the Connectivity page to Connections and move App Connection (Bluetooth QR) inside it, ahead of Controllers and WiFi
 
 ### Added
 - feat: publish the associated Wi-Fi RSSI as `state.rssi` (dBm) alongside `ssid`/`ip_address` in the remote device row

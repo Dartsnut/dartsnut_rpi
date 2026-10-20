@@ -145,12 +145,14 @@ def _open_root_row(ctx, state, index):
     state.handle_input(ctx, {"btn_a": True})
 
 
-def _open_connectivity(ctx, state):
-    _open_root_row(ctx, state, ssettings.SETTINGS_CONNECTIVITY_INDEX)
+def _open_connections(ctx, state):
+    _open_root_row(ctx, state, ssettings.SETTINGS_CONNECTIONS_INDEX)
 
 
-def _open_about(ctx, state):
-    _open_root_row(ctx, state, ssettings.SETTINGS_ABOUT_INDEX)
+def _open_bluetooth_qr(ctx, state):
+    """Reach the pairing overlay the way a user does: Connections, then A."""
+    _open_connections(ctx, state)
+    state.handle_input(ctx, {"btn_a": True})
 
 
 def _open_maintenance(ctx, state):
@@ -162,25 +164,96 @@ def _open_calibration_warning(ctx, state):
     state.handle_input(ctx, {"btn_a": True})
 
 
-def test_settings_root_rows_use_fixed_eighteen_pixel_height():
+def test_settings_root_lists_seven_rows_in_order():
     assert ssettings.SETTINGS_ITEM_HEIGHT == 18
-    assert len(ssettings.SETTINGS_ITEMS) == 6
+    assert [item["name"] for item in ssettings.SETTINGS_ITEMS] == [
+        "Name",
+        "IP",
+        "Version",
+        "Volume",
+        "Brightness",
+        "Connections",
+        "Maintenance",
+    ]
+
+
+def test_settings_root_rows_fill_the_frame_without_touching_the_footer():
     ctx = _Ctx()
     state = SettingsState()
+    ctx.setting_select_index = ssettings.SETTINGS_LAST_SELECTABLE_INDEX
 
     state.update(ctx)
-    first = ctx.display.frame
-    # row 0 (Brightness) focused, row 1 starts at y=18
-    assert first.getpixel((0, 0)) == (255, 255, 255)
-    assert first.getpixel((0, 17)) == (255, 255, 255)
-    assert first.getpixel((0, 18)) == (0, 0, 0)
+    frame = ctx.display.frame
 
-    state.handle_input(ctx, {"btn_down": True})
+    # The last row spans y=108..125; the footer icon starts at y=128.
+    last_row_top = ssettings.SETTINGS_LAST_SELECTABLE_INDEX * ssettings.SETTINGS_ITEM_HEIGHT
+    assert last_row_top == 108
+    assert frame.getpixel((0, last_row_top)) == (255, 255, 255)
+    assert (
+        frame.getpixel((0, last_row_top + ssettings.SETTINGS_ITEM_HEIGHT - 1))
+        == (255, 255, 255)
+    )
+    assert frame.getpixel((0, 128)) == (0, 0, 0)
+
+
+def test_settings_root_info_rows_render_values_but_never_highlight():
+    ctx = _Ctx()
+    state = SettingsState()
+    ctx.setting_select_index = ssettings.SETTINGS_FIRST_SELECTABLE_INDEX
+
     state.update(ctx)
-    second = ctx.display.frame
-    assert second.getpixel((0, 0)) == (0, 0, 0)
-    assert second.getpixel((0, 18)) == (255, 255, 255)
-    assert second.getpixel((0, 35)) == (255, 255, 255)
+
+    # Only Volume carries the band; the three info rows above it stay plain.
+    assert _highlighted_rows(state, ctx, len(ssettings.SETTINGS_ITEMS)) == [
+        ssettings.SETTINGS_VOLUME_INDEX
+    ]
+
+    # Each info row still paints its label on the left of its 18px band.
+    for index in (
+        ssettings.SETTINGS_NAME_INDEX,
+        ssettings.SETTINGS_IP_INDEX,
+        ssettings.SETTINGS_VERSION_INDEX,
+    ):
+        row = ctx.display.frame.crop(
+            (0, index * ssettings.SETTINGS_ITEM_HEIGHT, 40, (index + 1) * ssettings.SETTINGS_ITEM_HEIGHT)
+        )
+        assert row.getcolors(maxcolors=256) != [(row.width * row.height, (0, 0, 0))]
+
+
+def test_settings_info_values_are_cached_for_the_ttl(monkeypatch):
+    reads = {"ip": 0, "version": 0, "name": 0}
+
+    monkeypatch.setattr(
+        ssettings, "get_primary_ipv4", lambda: reads.__setitem__("ip", reads["ip"] + 1) or "10.0.0.7"
+    )
+    monkeypatch.setattr(
+        ssettings,
+        "_read_release_version",
+        lambda: reads.__setitem__("version", reads["version"] + 1) or "v2.1.0",
+    )
+    monkeypatch.setattr(
+        ssettings,
+        "_read_device_name",
+        lambda: reads.__setitem__("name", reads["name"] + 1) or "PixelDart-eeff",
+    )
+
+    clock = {"now": 100.0}
+    monkeypatch.setattr(ssettings.time, "monotonic", lambda: clock["now"])
+
+    state = SettingsState()
+
+    assert state.settings_info_values() == ("PixelDart-eeff", "10.0.0.7", "v2.1.0")
+    assert reads == {"ip": 1, "version": 1, "name": 1}
+
+    # A second frame well inside the TTL reuses the cached values.
+    clock["now"] += ssettings.SETTINGS_INFO_TTL_SECONDS / 2
+    assert state.settings_info_values() == ("PixelDart-eeff", "10.0.0.7", "v2.1.0")
+    assert reads == {"ip": 1, "version": 1, "name": 1}
+
+    # Past the TTL they are re-read, so a remote rename still shows up.
+    clock["now"] += ssettings.SETTINGS_INFO_TTL_SECONDS
+    assert state.settings_info_values() == ("PixelDart-eeff", "10.0.0.7", "v2.1.0")
+    assert reads == {"ip": 2, "version": 2, "name": 2}
 
 
 def _highlighted_rows(state, ctx, row_count):
@@ -196,22 +269,25 @@ def _highlighted_rows(state, ctx, row_count):
 
 
 def test_settings_highlight_follows_the_selection_on_every_list_page():
-    # Root: six rows, one band, and it tracks setting_select_index.
-    for index in range(len(ssettings.SETTINGS_ITEMS)):
+    # Root: the band only lands on a selectable row, never on Name/IP/Version.
+    for index in range(
+        ssettings.SETTINGS_FIRST_SELECTABLE_INDEX,
+        ssettings.SETTINGS_LAST_SELECTABLE_INDEX + 1,
+    ):
         ctx = _Ctx()
         state = SettingsState()
         ctx.setting_select_index = index
 
         assert _highlighted_rows(state, ctx, len(ssettings.SETTINGS_ITEMS)) == [index]
 
-    # About: three rows rooted at ABOUT_ITEMS.
+    # Connections: three rows rooted at CONNECTIONS_ITEMS.
     ctx = _Ctx()
     state = SettingsState()
-    _open_about(ctx, state)
-    for index in range(len(ssettings.ABOUT_ITEMS)):
-        state._about_selected_index = index
+    _open_connections(ctx, state)
+    for index in range(len(ssettings.CONNECTIONS_ITEMS)):
+        state._connections_select_index = index
 
-        assert _highlighted_rows(state, ctx, len(ssettings.ABOUT_ITEMS)) == [index]
+        assert _highlighted_rows(state, ctx, len(ssettings.CONNECTIONS_ITEMS)) == [index]
 
     # Maintenance: two rows rooted at MAINTENANCE_ITEMS.
     ctx = _Ctx()
@@ -226,9 +302,7 @@ def test_settings_highlight_follows_the_selection_on_every_list_page():
 def test_settings_action_rows_ignore_left_and_right():
     """Only Brightness and Volume are adjustable in place."""
     action_indexes = (
-        ssettings.SETTINGS_APP_CONNECTION_INDEX,
-        ssettings.SETTINGS_ABOUT_INDEX,
-        ssettings.SETTINGS_CONNECTIVITY_INDEX,
+        ssettings.SETTINGS_CONNECTIONS_INDEX,
         ssettings.SETTINGS_MAINTENANCE_INDEX,
     )
 
@@ -246,63 +320,43 @@ def test_settings_action_rows_ignore_left_and_right():
         assert ctx.setting_select_index == index
 
 
-def test_settings_root_brightness_row_adjusts_in_place():
+def test_settings_root_volume_then_brightness_adjust_in_place():
     ctx = _Ctx()
     state = SettingsState()
+    ctx.setting_select_index = ssettings.SETTINGS_FIRST_SELECTABLE_INDEX
 
-    state.handle_input(ctx, {"btn_right": True})
-    assert ctx.brightness_calls[-1] == 9
-
-    state.handle_input(ctx, {"btn_left": True})
-    assert ctx.brightness_calls[-1] == 8
-
-    # row 1 is Volume, and stays on the root page
-    state.handle_input(ctx, {"btn_down": True})
+    # The first selectable row is Volume.
+    assert ctx.setting_select_index == ssettings.SETTINGS_VOLUME_INDEX
     state.handle_input(ctx, {"btn_right": True})
     assert ctx.volume_calls[-1] == 100
+    state.handle_input(ctx, {"btn_left": True})
+    assert ctx.volume_calls[-1] == 80
+
+    # One row down is Brightness, still on the root page.
+    state.handle_input(ctx, {"btn_down": True})
+    state.handle_input(ctx, {"btn_right": True})
+    assert ctx.brightness_calls[-1] == 9
+    state.handle_input(ctx, {"btn_left": True})
+    assert ctx.brightness_calls[-1] == 8
     assert state._page_mode == "settings"
 
 
-def test_settings_app_connection_row_opens_bluetooth_qr():
+def test_settings_connections_page_opens_bluetooth_qr_from_its_first_row():
     ctx = _Ctx()
     state = SettingsState()
 
-    _open_root_row(ctx, state, ssettings.SETTINGS_APP_CONNECTION_INDEX)
+    _open_connections(ctx, state)
+    assert state._page_mode == "connections"
+    assert state._connections_select_index == ssettings.CONNECTIONS_APP_INDEX
 
+    state.handle_input(ctx, {"btn_a": True})
     assert state._overlay_mode == ssettings._OVERLAY_BLUETOOTH_QR
-    assert state._page_mode == "settings"
+
     state.handle_input(ctx, {"btn_b": True})
     assert state._overlay_mode is None
-
-
-def test_settings_about_page_shows_three_rows_and_rereads_device_name(tmp_path):
-    ctx = _Ctx()
-    state = SettingsState()
-    device_json = tmp_path / "device.json"
-    device_json.write_text('{"name": "First"}', encoding="utf-8")
-
-    monkeypatch_cwd = os.getcwd()
-    os.chdir(tmp_path)
-    try:
-        _open_about(ctx, state)
-        assert state._page_mode == "about"
-
-        state.update(ctx)
-        assert ctx.display.frame.getpixel((0, 0)) == (255, 255, 255)
-
-        # A remote rename while the page is open must show up on the next frame.
-        device_json.write_text('{"name": "Renamed"}', encoding="utf-8")
-        assert ssettings._read_device_name() == "Renamed"
-    finally:
-        os.chdir(monkeypatch_cwd)
-
-    state.handle_input(ctx, {"btn_down": True})
-    state.handle_input(ctx, {"btn_down": True})
-    state.handle_input(ctx, {"btn_down": True})
-    assert state._about_selected_index == 2
-    state.handle_input(ctx, {"btn_b": True})
-    assert state._page_mode == "settings"
-    assert ctx.setting_select_index == ssettings.SETTINGS_ABOUT_INDEX
+    # Dismissing the QR leaves the user on Connections with the row still chosen.
+    assert state._page_mode == "connections"
+    assert state._connections_select_index == ssettings.CONNECTIONS_APP_INDEX
 
 
 def test_settings_maintenance_page_holds_calibration_and_reset():
@@ -370,7 +424,8 @@ def test_calibration_success_overlay_appears_and_a_returns_main(monkeypatch):
 
 
 def _open_controllers(ctx, state):
-    _open_connectivity(ctx, state)
+    _open_connections(ctx, state)
+    state._connections_select_index = ssettings.CONNECTIONS_CONTROLLERS_INDEX
     state.handle_input(ctx, {"btn_a": True})
 
 
@@ -603,7 +658,7 @@ def test_settings_bluetooth_qr_uses_local_name_and_btn_b_dismisses(monkeypatch):
         lambda local_name, **kwargs: captured.append((local_name, kwargs)) or qr_surface,
     )
 
-    _open_root_row(ctx, state, ssettings.SETTINGS_APP_CONNECTION_INDEX)
+    _open_bluetooth_qr(ctx, state)
     assert captured == [("PixelDart-eeff", {"supabase_connected": False, "device_id": ""})]
     assert state.consumes_btn_b_for_overlay(ctx) is True
 
@@ -642,7 +697,7 @@ def test_settings_bluetooth_qr_refreshes_when_supabase_connects(monkeypatch):
         or Image.new("RGB", (128, 128), "white"),
     )
 
-    _open_root_row(ctx, state, ssettings.SETTINGS_APP_CONNECTION_INDEX)
+    _open_bluetooth_qr(ctx, state)
     sync_state["connected"] = True
     state.update(ctx)
 
@@ -678,7 +733,7 @@ def test_settings_bluetooth_qr_home_dismisses(monkeypatch):
         lambda local_name, **kwargs: Image.new("RGB", (128, 128), "white"),
     )
 
-    _open_root_row(ctx, state, ssettings.SETTINGS_APP_CONNECTION_INDEX)
+    _open_bluetooth_qr(ctx, state)
     state.handle_input(ctx, {"btn_home": True})
 
     assert state.consumes_btn_b_for_overlay(ctx) is False
@@ -690,7 +745,7 @@ def test_settings_bluetooth_unavailable_still_opens_dismissible_overlay(monkeypa
     state = SettingsState()
     monkeypatch.setattr(ssettings, "resolve_bluetooth_local_name", lambda device_info: None)
 
-    _open_root_row(ctx, state, ssettings.SETTINGS_APP_CONNECTION_INDEX)
+    _open_bluetooth_qr(ctx, state)
 
     assert state.consumes_btn_b_for_overlay(ctx) is True
     assert state._bluetooth_qr_surface is None
@@ -714,27 +769,30 @@ def test_settings_up_down_clamps_index():
     ctx = _Ctx()
     state = SettingsState()
 
+    # An index left over on a read-only row clamps up on the next press.
     ctx.setting_select_index = 0
     state.handle_input(ctx, {"btn_up": True})
-    assert ctx.setting_select_index == 0
+    assert ctx.setting_select_index == ssettings.SETTINGS_FIRST_SELECTABLE_INDEX
 
-    ctx.setting_select_index = 1
+    ctx.setting_select_index = ssettings.SETTINGS_FIRST_SELECTABLE_INDEX + 1
     state.handle_input(ctx, {"btn_up": True})
-    assert ctx.setting_select_index == 0
+    assert ctx.setting_select_index == ssettings.SETTINGS_FIRST_SELECTABLE_INDEX
 
-    ctx.setting_select_index = 5
+    last = ssettings.SETTINGS_LAST_SELECTABLE_INDEX
+    ctx.setting_select_index = last
     state.handle_input(ctx, {"btn_down": True})
-    assert ctx.setting_select_index == 5
+    assert ctx.setting_select_index == last
 
-    ctx.setting_select_index = 4
+    ctx.setting_select_index = last - 1
     state.handle_input(ctx, {"btn_down": True})
-    assert ctx.setting_select_index == 5
+    assert ctx.setting_select_index == last
 
 
 def test_settings_brightness_and_volume_clamp_at_both_ends():
     ctx = _Ctx()
     state = SettingsState()
     ctx.set_brightness_level = lambda level: ctx.brightness_calls.append(level)
+    ctx.setting_select_index = ssettings.SETTINGS_BRIGHTNESS_INDEX
 
     ctx._device_info["brightness"] = "9"
     state.handle_input(ctx, {"btn_right": True})
@@ -761,7 +819,7 @@ def test_settings_brightness_and_volume_clamp_at_both_ends():
 def test_settings_connectivity_page_lists_controllers_and_wifi():
     ctx = _Ctx()
     state = SettingsState()
-    _open_connectivity(ctx, state)
+    _open_connections(ctx, state)
 
     state.update(ctx)
     assert ctx.display.frame.getpixel((0, 0)) == (255, 255, 255)
@@ -780,11 +838,11 @@ def test_settings_connectivity_and_controller_navigation():
     assert ctx.bluetooth_controller.refresh_calls == 1
 
     state.handle_input(ctx, {"btn_b": True})
-    assert state._page_mode == "connectivity"
+    assert state._page_mode == "connections"
     state.handle_input(ctx, {"btn_b": True})
     assert state._page_mode == "settings"
-    assert ctx.setting_select_index == ssettings.SETTINGS_CONNECTIVITY_INDEX
-    assert state._connectivity_select_index == 0
+    assert ctx.setting_select_index == ssettings.SETTINGS_CONNECTIONS_INDEX
+    assert state._connections_select_index == ssettings.CONNECTIONS_CONTROLLERS_INDEX
 
 
 def test_settings_home_from_submenu_goes_to_main_menu():
@@ -1068,7 +1126,7 @@ def test_bluetooth_qr_render_replaces_only_main_surface(monkeypatch):
     )
     monkeypatch.setattr(ssettings, "_create_connection_qr_surface", lambda local_name, **kwargs: qr_surface)
 
-    _open_root_row(ctx, state, ssettings.SETTINGS_APP_CONNECTION_INDEX)
+    _open_bluetooth_qr(ctx, state)
     state.update(ctx)
 
     frame = ctx.display.frame
@@ -1083,8 +1141,8 @@ def test_bluetooth_qr_render_replaces_only_main_surface(monkeypatch):
 
 
 def _open_wifi(ctx, state):
-    _open_connectivity(ctx, state)
-    state.handle_input(ctx, {"btn_down": True})
+    _open_connections(ctx, state)
+    state._connections_select_index = ssettings.CONNECTIONS_WIFI_INDEX
     state.handle_input(ctx, {"btn_a": True})
 
 
@@ -1098,8 +1156,8 @@ def test_settings_wifi_navigation_starts_scan_and_returns_to_connectivity():
     assert ctx.wifi_controller.scan_calls == 1
 
     state.handle_input(ctx, {"btn_b": True})
-    assert state._page_mode == "connectivity"
-    assert state._connectivity_select_index == 1
+    assert state._page_mode == "connections"
+    assert state._connections_select_index == ssettings.CONNECTIONS_WIFI_INDEX
 
 
 def test_wifi_password_editor_cycles_moves_trims_and_connects():
