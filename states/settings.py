@@ -141,7 +141,7 @@ SETTINGS_ITEMS = [
     {"name": "Volume", "type": "value"},
     {"name": "Brightness", "type": "value"},
     {"name": "Connection", "type": "action"},
-    {"name": "Support", "type": "action"},
+    {"name": "System", "type": "action"},
 ]
 
 CONNECTIONS_ITEMS = [
@@ -497,7 +497,7 @@ class SettingsState(BaseState):
             self._draw_centered_settings_label(
                 draw, 56, self._calibration_notice[:20], (255, 160, 0), font
             )
-        self._draw_footer(image, draw, ctx, "SUPPORT")
+        self._draw_footer(image, draw, ctx, "SYSTEM")
         return image
 
     def _render_calibration_warning(self, ctx, background):
@@ -527,7 +527,7 @@ class SettingsState(BaseState):
         self._draw_centered_settings_label(
             draw, 120, "A START   B BACK", (180, 180, 180), font
         )
-        self._draw_footer(image, draw, ctx, "SUPPORT")
+        self._draw_footer(image, draw, ctx, "SYSTEM")
         return image
 
     def _render_calibration_success(self, ctx, background):
@@ -556,7 +556,7 @@ class SettingsState(BaseState):
         self._draw_centered_settings_label(
             draw, 120, "A MAIN MENU", (180, 180, 180), font
         )
-        self._draw_footer(image, draw, ctx, "SUPPORT")
+        self._draw_footer(image, draw, ctx, "SYSTEM")
         return image
 
     @staticmethod

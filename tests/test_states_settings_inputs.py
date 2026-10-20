@@ -173,7 +173,7 @@ def test_settings_root_lists_seven_rows_in_order():
         "Volume",
         "Brightness",
         "Connection",
-        "Support",
+        "System",
     ]
 
 
