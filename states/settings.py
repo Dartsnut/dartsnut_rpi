@@ -140,8 +140,8 @@ SETTINGS_ITEMS = [
     {"name": "Version", "type": "info"},
     {"name": "Volume", "type": "value"},
     {"name": "Brightness", "type": "value"},
-    {"name": "Connections", "type": "action"},
-    {"name": "Maintenance", "type": "action"},
+    {"name": "Connection", "type": "action"},
+    {"name": "Support", "type": "action"},
 ]
 
 CONNECTIONS_ITEMS = [
@@ -497,7 +497,7 @@ class SettingsState(BaseState):
             self._draw_centered_settings_label(
                 draw, 56, self._calibration_notice[:20], (255, 160, 0), font
             )
-        self._draw_footer(image, draw, ctx, "MAINTENANCE")
+        self._draw_footer(image, draw, ctx, "SUPPORT")
         return image
 
     def _render_calibration_warning(self, ctx, background):
@@ -527,7 +527,7 @@ class SettingsState(BaseState):
         self._draw_centered_settings_label(
             draw, 120, "A START   B BACK", (180, 180, 180), font
         )
-        self._draw_footer(image, draw, ctx, "MAINTENANCE")
+        self._draw_footer(image, draw, ctx, "SUPPORT")
         return image
 
     def _render_calibration_success(self, ctx, background):
@@ -556,7 +556,7 @@ class SettingsState(BaseState):
         self._draw_centered_settings_label(
             draw, 120, "A MAIN MENU", (180, 180, 180), font
         )
-        self._draw_footer(image, draw, ctx, "MAINTENANCE")
+        self._draw_footer(image, draw, ctx, "SUPPORT")
         return image
 
     @staticmethod
@@ -623,7 +623,7 @@ class SettingsState(BaseState):
             self._connections_select_index,
             ctx.assets.font8,
         )
-        self._draw_footer(image, draw, ctx, "CONNECTIONS")
+        self._draw_footer(image, draw, ctx, "CONNECTION")
         return image
 
     def _render_controllers(self, ctx):

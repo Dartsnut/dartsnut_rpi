@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - feat: reset the device through a dedicated server-side `reset_remote_device` RPC instead of publishing a reset-shaped patch, so the device asks for a reset over the sync socket and polls the returned outbox ref for the outcome
 - feat: remove the local reset sequence — the factory-field wipe, the apps-directory clear, the user-data reset, the API token deletion, and the Wi-Fi forget are no longer part of a reset
-- feat: rebuild the settings root as seven flat rows — Name, IP and Version are read-only, Volume and Brightness adjust in place, Connections holds App Connection (Bluetooth QR), Controllers and WiFi, and Maintenance holds Calibration and Reset device — replacing the former Display and About Device pages
+- feat: rebuild the settings root as seven flat rows — Name, IP and Version are read-only, Volume and Brightness adjust in place, Connection holds App Connection (Bluetooth QR), Controllers and WiFi, and Support holds Calibration and Reset device — replacing the former Display and About Device pages
 
 ### Added
 - feat: publish the associated Wi-Fi RSSI as `state.rssi` (dBm) alongside `ssid`/`ip_address` in the remote device row
