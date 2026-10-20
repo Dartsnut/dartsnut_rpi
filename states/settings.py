@@ -231,7 +231,9 @@ def _truncate_to_width(draw, text, font, max_width):
     trimmed = text
     while trimmed and draw.textbbox((0, 0), trimmed + "...", font=font)[2] > max_width:
         trimmed = trimmed[:-1]
-    return trimmed + "..."
+    # Nothing fits once even the ellipsis is too wide; draw nothing rather
+    # than overflow the row with an 18px "...".
+    return trimmed + "..." if trimmed else ""
 
 
 def _controller_name(name):
