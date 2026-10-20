@@ -623,7 +623,7 @@ class SettingsState(BaseState):
             self._connections_select_index,
             ctx.assets.font8,
         )
-        self._draw_footer(image, draw, ctx, "CONNECTIONS")
+        self._draw_footer(image, draw, ctx, "CONNECTIONS", x_offset=-2)
         return image
 
     def _render_controllers(self, ctx):
@@ -936,7 +936,7 @@ class SettingsState(BaseState):
 
 
     @staticmethod
-    def _draw_footer(image, draw, ctx, title):
+    def _draw_footer(image, draw, ctx, title, x_offset=0):
         image.paste(
             ctx.assets.settings_icon,
             (24, 128),
@@ -945,7 +945,7 @@ class SettingsState(BaseState):
         # Footer titles sit on the left 64px panel, matching the main menu.
         width = len(title) * 6
         draw.text(
-            (max(0, int((64 - width) / 2)), 152),
+            (max(0, int((64 - width) / 2)) + x_offset, 152),
             title,
             fill=(255, 255, 255),
             font=ctx.assets.font8,
