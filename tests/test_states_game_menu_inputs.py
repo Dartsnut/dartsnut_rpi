@@ -37,6 +37,7 @@ class _Ctx:
         self.start_game_process = lambda _gid: {"process": self.proc, "game_id": "g1"}
         self.set_game_status = lambda gid, st: self.status_calls.append((gid, st))
         self.get_device_info = lambda: {}
+        self.setting_select_index = 0
 
     def transition_to(self, state):
         self.transitions.append(type(state).__name__)
@@ -57,6 +58,22 @@ def test_menu_input_wrap_and_home_transition(monkeypatch):
     state.handle_input(ctx, {"btn_home": True})
     assert ctx.transitions[-1] == "WidgetState"
 
+
+def test_menu_settings_entry_lands_on_the_first_selectable_row(monkeypatch):
+    import states.settings as ssettings
+
+    monkeypatch.setattr(smenu, "is_pixelboard_device", lambda: False)
+    ctx = _Ctx()
+    ctx.menu_select_index = 2
+    # Stale leftovers from a previous visit must not survive re-entry.
+    ctx.setting_select_index = 0
+    state = MenuState()
+
+    state.handle_input(ctx, {"btn_a": True})
+
+    assert ctx.transitions[-1] == "SettingsState"
+    assert ctx.setting_select_index == ssettings.SETTINGS_FIRST_SELECTABLE_INDEX
+    assert ctx.setting_select_index == ssettings.SETTINGS_VOLUME_INDEX
 
 def test_game_select_input_wrap_and_start_transition():
     ctx = _Ctx()
