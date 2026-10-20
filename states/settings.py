@@ -164,7 +164,10 @@ SETTINGS_VOLUME_INDEX = 3
 SETTINGS_BRIGHTNESS_INDEX = 4
 SETTINGS_CONNECTIONS_INDEX = 5
 SETTINGS_MAINTENANCE_INDEX = 6
-# The three info rows above are read-only, so selection starts at Volume.
+SETTINGS_INFO_INDEXES = frozenset(
+    (SETTINGS_NAME_INDEX, SETTINGS_IP_INDEX, SETTINGS_VERSION_INDEX)
+)
+# The info rows are read-only, so selection starts at Volume.
 SETTINGS_FIRST_SELECTABLE_INDEX = SETTINGS_VOLUME_INDEX
 SETTINGS_LAST_SELECTABLE_INDEX = len(SETTINGS_ITEMS) - 1
 SETTINGS_MAINTENANCE_CALIBRATION_INDEX = 0
@@ -225,13 +228,10 @@ def _truncate_to_width(draw, text, font, max_width):
     """Trim `text` with a trailing ellipsis until it fits `max_width` pixels."""
     if draw.textbbox((0, 0), text, font=font)[2] <= max_width:
         return text
-    suffix = "..."
     trimmed = text
-    while trimmed and draw.textbbox((0, 0), trimmed + suffix, font=font)[2] > max_width:
+    while trimmed and draw.textbbox((0, 0), trimmed + "...", font=font)[2] > max_width:
         trimmed = trimmed[:-1]
-    if trimmed == text:
-        return text
-    return trimmed + suffix
+    return trimmed + "..."
 
 
 def _controller_name(name):
@@ -405,15 +405,13 @@ class SettingsState(BaseState):
             brightness = 5
             volume = 50
         font8 = ctx.assets.font8
-        wifi_icon = ctx.assets.wifi_icon
         selected_index = self._selected_root_index(ctx)
         for idx, item in enumerate(SETTINGS_ITEMS):
             y = idx * SETTINGS_ITEM_HEIGHT
-            ty = y + (SETTINGS_ITEM_HEIGHT - 8) // 2
-            if item["type"] == "info":
+            if idx in SETTINGS_INFO_INDEXES:
                 # Read-only rows never take the highlight; they show a value.
                 self._draw_settings_value_row(
-                    settings_image, draw, ctx, idx, y, ty, wifi_icon
+                    settings_image, draw, ctx, idx, item, y
                 )
                 continue
             self._draw_row(
@@ -435,14 +433,15 @@ class SettingsState(BaseState):
         self._draw_footer(settings_image, draw, ctx, "SETTINGS")
         return settings_image
 
-    def _draw_settings_value_row(self, image, draw, ctx, idx, y, ty, wifi_icon):
+    def _draw_settings_value_row(self, image, draw, ctx, idx, item, y):
         """Draw one read-only info row: label on the left, value on the right."""
         font8 = ctx.assets.font8
+        ty = y + (SETTINGS_ITEM_HEIGHT - 8) // 2
         device_name, ip_address, version = self.settings_info_values()
-        label = SETTINGS_ITEMS[idx]["name"]
-        _draw_settings_label(draw, 2, ty, label, (255, 255, 255), font8)
+        _draw_settings_label(draw, 2, ty, item["name"], (255, 255, 255), font8)
 
         if idx == SETTINGS_IP_INDEX:
+            wifi_icon = ctx.assets.wifi_icon
             color = _settings_wifi_icon_color(ctx)
             tinted = _tint_icon_rgba(wifi_icon.convert("RGBA"), color)
             icon_y = y + (SETTINGS_ITEM_HEIGHT - wifi_icon.size[1]) // 2
@@ -453,7 +452,8 @@ class SettingsState(BaseState):
         elif idx == SETTINGS_VERSION_INDEX:
             value, font = version, font8
         else:
-            value, font = _truncate_to_width(draw, device_name, ctx.assets.font_6x8, 100), ctx.assets.font_6x8
+            font = ctx.assets.font_6x8
+            value = _truncate_to_width(draw, device_name, font, 100)
 
         text_width = draw.textbbox((0, 0), value, font=font)[2]
         draw.text(
