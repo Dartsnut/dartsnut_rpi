@@ -473,6 +473,7 @@ class _Ctx:
         self.assets = SimpleNamespace(
             font8=default_font,
             font_6x8=default_font,
+            font16=default_font,
             font24=default_font,
             system_font10=default_font,
             wifi_icon=Image.new("RGBA", (8, 8), (255, 255, 255, 255)),

@@ -623,7 +623,7 @@ class SettingsState(BaseState):
             self._connections_select_index,
             ctx.assets.font8,
         )
-        self._draw_footer(image, draw, ctx, "CONNECTIONS", x_offset=-2)
+        self._draw_footer(image, draw, ctx, "CONNECTIONS")
         return image
 
     def _render_controllers(self, ctx):
@@ -935,20 +935,31 @@ class SettingsState(BaseState):
         return color
 
 
+    # Footer titles are laid out on the left 64px panel. A title wider than that
+    # at the 6px grid step switches to the narrower proportional face, which is
+    # the same 8px tall but fits CONNECTIONS and MAINTENANCE inside the panel.
+    _FOOTER_PANEL_WIDTH = 64
+
     @staticmethod
-    def _draw_footer(image, draw, ctx, title, x_offset=0):
+    def _draw_footer(image, draw, ctx, title):
         image.paste(
             ctx.assets.settings_icon,
             (24, 128),
             ctx.assets.settings_icon.convert("RGBA"),
         )
-        # Footer titles sit on the left 64px panel, matching the main menu.
+        font = ctx.assets.font8
         width = len(title) * 6
+        if width > SettingsState._FOOTER_PANEL_WIDTH:
+            font = ctx.assets.font16
+            width = int(font.getlength(title))
+        # Sit the ink on the same baseline row regardless of face, since the
+        # proportional face carries a top bearing the bitmap face does not.
+        top = 152 - font.getbbox(title)[1]
         draw.text(
-            (max(0, int((64 - width) / 2)) + x_offset, 152),
+            (max(0, int((SettingsState._FOOTER_PANEL_WIDTH - width) / 2)), top),
             title,
             fill=(255, 255, 255),
-            font=ctx.assets.font8,
+            font=font,
         )
 
     @staticmethod
