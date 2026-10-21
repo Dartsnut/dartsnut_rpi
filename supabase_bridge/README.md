@@ -65,6 +65,17 @@ Do not commit real credential values into source files or documentation.
 - Logs are written as `.tar.gz`, uploaded to the device-log API, and the returned `file_url` is saved.
 - Completion clears `command` and `running_command_token`, stores `status_code` / `log_filename`, and sets `last_update_source = dartsnut_watchdog:<device_id>`.
 
+## Watchdog sshx sessions
+
+- `dartsnut-watchdog` also subscribes to `remote_device_sshx`, on the same Realtime channel, and routes its records to a supervisor thread that is independent of the shell-command lane.
+- Request a session by writing `state = 'requested'` with a fresh `request_token`. The watchdog claims the request, installs sshx if missing, and publishes the link into `link` with `state = 'running'` and `expires_at`.
+- Installation is lazy and retried until it succeeds: `curl -sSf https://sshx.io/get | sh` under a 240s deadline, as root. The pipeline masks `curl`'s exit status, so success is the existence of an executable `/usr/local/bin/sshx`, not the installer's return code.
+- `install_attempts` and `last_install_error` report the retry loop, including a request that could not be served because the binary was still missing.
+- A session lives 300s from spawn, then `SIGTERM`, a 2s grace, and `SIGKILL` on the process group. If no link appears within 60s the session fails instead of hanging in `running`.
+- `state = 'stopped' | 'expired' | 'failed'` ends a session; `link` is kept for the client and `status_code` is `0`, `130`, or `1`. A new `request_token` stops the live session and starts another.
+- The session pid lives in `/run/dartsnut/sshx.pid`. Startup reaps it only when `/proc/<pid>/comm` reads `sshx`, then expires the row.
+- `DARTSNUT_SSHX_BIN`, `DARTSNUT_SSHX_PID_FILE`, and `DARTSNUT_SSHX_SESSION_SECS` override the binary path, pid file, and duration; the first two are what the unit tests point at a stub.
+
 ## Notes
 
 - The Python app uses `runtime/remote_sync_port.py` and does not need Supabase SDKs.

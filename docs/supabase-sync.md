@@ -155,6 +155,19 @@ Legacy kinds `config` / `config_initial` are still accepted on the Python side f
 - A newer command with a different token stops the running process group, records the stopped command log, then claims and runs the new command.
 - Completion clears `command` and `running_command_token`, writes `status_code` and `log_filename`, and sets `last_update_source = dartsnut_watchdog:<device_id>`.
 
+## Watchdog sshx sessions
+
+- `remote_device_sshx` is a separate per-device row for on-demand remote shells. It is not part of the command slot: the command slot is latest-wins and clears itself on completion, while a session lives for minutes and must keep its link readable after it ends.
+- A client requests a session by writing `state = 'requested'` with a fresh `request_token`. Only that state triggers the watchdog; every other transition is watchdog-owned, so a stale row cannot re-trigger (the link and token survive as history). The request is accepted even when the row still carries `last_update_source = dartsnut_watchdog:<device_id>` from a previous session, because the watchdog never writes `requested` -- an unhandled token in that state is always a client request.
+- The watchdog owns the transition `requested → installing → running → stopped|expired|failed`, and claims the request by writing `request_token`, `state = 'installing'`, and `requested_at`. A second request with the same `request_token` returns the existing session; a request with a new token stops the running session and starts a fresh one.
+- `status_code` stays `NULL` until a terminal state, then carries `0` (clean expiry), `130` (stopped or reaped), or `1` (failed). Unavailability is never encoded as a `status_code`.
+- `link` holds the sshx URL and is retained after the session ends, so a client can explain why a tab stopped working. It is cleared when the next request is accepted.
+- `install_attempts` and `last_install_error` record the install retry loop, including a link timeout (`state = 'failed'`).
+- Installation is lazy: the first request starts the retry loop, and it keeps retrying until `/usr/local/bin/sshx` exists, regardless of what happens to the request. The installer is `curl -sSf https://sshx.io/get | sh` under a 240s deadline, run as root. Its exit status is discarded because the pipeline reports `sh`'s status, not `curl`'s, so success is defined as an executable binary at that path.
+- A session runs for 300s from spawn. Expiry sends `SIGTERM` to the process group, waits 2s, then `SIGKILL`. If sshx prints no link within 60s the session fails rather than sitting in `running` with an empty link.
+- The session pid is written to `/run/dartsnut/sshx.pid`. On startup the watchdog kills that process group only when `/proc/<pid>/comm` still reads `sshx`, then expires the row with status `130`; a pid file pointing at any other process is discarded without signalling.
+- Row access follows `remote_device_commands`: anon select/insert/update. A request therefore grants a root shell on the device to anyone holding the project's anon key — the same authority the command slot already grants. Tightening this needs a policy change across both tables, not a gate on one.
+
 ## Device ID behavior
 
 - Rust resolves `device_id` from the local BLE adapter MAC. If no adapter address is available, deployments must set `DARTSNUT_SUPABASE_DEVICE_ID` explicitly.

@@ -20,9 +20,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - feat: publish the associated Wi-Fi RSSI as `state.rssi` (dBm) alongside `ssid`/`ip_address` in the remote device row
+- feat: serve on-demand sshx remote shells from the watchdog through a new `remote_device_sshx` row — lazy install retried until `/usr/local/bin/sshx` exists, the link published to the client while the session runs, a 300s lifetime, startup reaping of stale sessions, and requests accepted even when the row still carries the watchdog's own `last_update_source`
 
 ### Documentation
 - docs: describe the device reset in `docs/supabase-sync.md` as a remote-only server-side operation, add the `reset_device` socket kind to the message-kind table, and drop the removed reset-confirmation handshake from the sync docs and the bridge README
+- docs: describe the sshx session lifecycle, install predicate, reaping, and anon-key authority in `docs/supabase-sync.md` and the bridge README
 
 
 ## [1.0.25] - 2026-01-27

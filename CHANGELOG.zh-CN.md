@@ -19,9 +19,11 @@
 
 ### 新增
 - 功能：在远程设备信息中随 `ssid`/`ip_address` 一同上报当前 Wi-Fi 信号强度 `state.rssi`（单位 dBm）
+- 功能：看门狗通过新增的 `remote_device_sshx` 行按需提供 sshx 远程终端——按需安装并持续重试直到 `/usr/local/bin/sshx` 存在，会话运行期间把链接回传给请求方，会话时长 300 秒，启动时回收残留会话；并且即使该行仍残留看门狗自己的 `last_update_source`，请求也会被接受
 
 ### 文档
 - 文档：在 `docs/supabase-sync.md` 中将设备重置描述为纯远端的服务端操作，把 `reset_device` socket 类型补入消息类型表，并从同步文档与桥接 README 中移除已删除的重置确认握手
+- 文档：在 `docs/supabase-sync.md` 与桥接 README 中补充 sshx 会话生命周期、安装判定、回收流程以及 anon key 权限范围
 
 
 ## [1.0.25] - 2026-01-27
