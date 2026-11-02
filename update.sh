@@ -150,6 +150,7 @@ echo "== Services and boot assets =="
 if [ -d "${SERVICES_DIR}" ]; then
     install_shared_runtime_tmpfiles || exit $?
     install_or_update_service_unit "dartsnut_matrix.service"
+    install_or_update_service_unit "dartsnut_xvfb.service"
     install_or_update_service_unit "dartsnut_python.service"
     install_or_update_service_unit "dartsnut_mcp.service"
     install_or_update_service_unit "dartsnut_watchdog.service"

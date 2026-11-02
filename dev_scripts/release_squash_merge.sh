@@ -70,6 +70,7 @@ ALLOWLIST=(
   DartsnutRGBMatrix
   services/dartsnut_matrix.service
   services/dartsnut_python.service
+  services/dartsnut_xvfb.service
   services/dartsnut_mcp.service
   services/dartsnut_watchdog.service
   services/dartsnut_update_repair.service
