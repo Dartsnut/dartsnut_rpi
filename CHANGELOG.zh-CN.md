@@ -18,6 +18,10 @@
 - 功能：设置根菜单重建为七行——名称、IP、版本为只读行，音量与亮度可直接调节，Connection 页包含 App 连接（蓝牙二维码）、手柄与 WiFi，System 页包含校准与重置设备；原“显示”与“关于设备”页面随之移除
 
 ### 新增
+- 功能：支持把上传的 Scratch 3（`.sb3`）项目直接作为游戏运行——载荷只包含一个 `.sb3`，由固件生成启动 shim 与空依赖清单，游戏出现在选单中并像其他游戏一样启动
+- 功能：把飞镖与面板按键送入 Scratch 项目——每次命中触发 `dart` 广播并写入 `dart_x`/`dart_y`/`dart_index`，落在信箱边带外的命中直接丢弃，按键映射为标准 Scratch 键名
+- 功能：每台设备在 `/var/lib/dartsnut/scratch-runtime` 共享一份 Scratch 运行时，首次启动时后台安装，失败持续重试
+- 功能：运行时尚未就绪时拒绝启动 Scratch 游戏，显示 `Preparing game...`，不再等到载入画面之后才失败
 - 功能：在远程设备信息中随 `ssid`/`ip_address` 一同上报当前 Wi-Fi 信号强度 `state.rssi`（单位 dBm）
 - 功能：看门狗通过新增的 `remote_device_sshx` 行按需提供 sshx 远程终端——按需安装并持续重试直到 `/usr/local/bin/sshx` 存在，会话运行期间把链接回传给请求方，会话时长 300 秒，启动时回收残留会话；并且即使该行仍残留看门狗自己的 `last_update_source`，请求也会被接受
 

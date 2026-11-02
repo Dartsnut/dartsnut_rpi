@@ -21,6 +21,7 @@ from typing import Any, Callable
 from PIL import Image
 
 from core.app_env import ensure_sideload_app_venv
+from core.scratch_payload import ScratchPayloadError, prepare_payload
 from core.helpers import subprocess_launch_kwargs, terminate_process_group
 
 _log = logging.getLogger(__name__)
@@ -170,6 +171,13 @@ class SideloadSessionManager:
         sid = self._validate_id(session_id, "session_id")
         aid = self._validate_id(app_id, "app_id")
         app_path = self._session_app_path(sid, aid)
+        # A Scratch project is sideloaded as a bare .sb3, so it has no main.py
+        # until the firmware writes one. This has to run before the check below,
+        # or the documented sideload path could never start a Scratch game.
+        try:
+            prepare_payload(app_path)
+        except ScratchPayloadError as e:
+            raise SideloadError(f"invalid Scratch project: {e}") from e
         main_path = os.path.join(app_path, "main.py")
         if not os.path.isfile(main_path):
             raise SideloadError("sideload app main.py not found")

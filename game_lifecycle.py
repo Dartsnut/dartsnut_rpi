@@ -10,6 +10,8 @@ import threading
 import time
 from multiprocessing import shared_memory
 import subprocess
+from typing import Callable
+
 import requests
 
 from core.helpers import (
@@ -27,6 +29,8 @@ from core.app_env import (
 )
 from core.app_metadata import read_app_metadata, resolve_app_metadata, write_app_metadata
 from core.retry import retry_with_backoff
+from core.scratch_payload import is_scratch_payload
+from runtime import scratch_runtime
 from runtime.api_token_store import build_api_headers
 from runtime.game_secret_store import get_pico8_key
 from pico8_sync import sync_pico8_favourites
@@ -38,9 +42,41 @@ from validation_worker import ValidationWorker, FETCH_MISSING, VALIDATE_EXPIRED
 
 _log = logging.getLogger(__name__)
 
+# Set by main() so a refused launch can tell the player why. A module-level
+# callable because the display instance lives in main and importing it back
+# would be circular.
+_launch_blocked_notifier: Callable[[str], None] | None = None
+
+
+def set_launch_blocked_notifier(notifier: Callable[[str], None] | None) -> None:
+    """Register the callback used to surface a refused launch on the display."""
+    global _launch_blocked_notifier
+    _launch_blocked_notifier = notifier
+
+
+def _notify_launch_blocked(message: str) -> None:
+    notifier = _launch_blocked_notifier
+    if notifier is None:
+        return
+    try:
+        notifier(message)
+    except Exception as e:  # noqa: BLE001 - a refused launch must never raise
+        _log.warning("launch-blocked notification failed: %s", e)
+
 
 _REMOVED_GAME_RESPONSE_CODE = "1001"
 _GAME_REMOVAL_RESPONSE_REASONS = ("private", "removed")
+
+# Shown when a Scratch game is launched before the shared runtime is ready.
+# Neutral wording: ADR 0001 forbids the Scratch mark in on-device UI.
+SCRATCH_RUNTIME_MISSING_MESSAGE = "Preparing game..."
+# Shown when the device has no Node at all, which no amount of retrying fixes.
+SCRATCH_RUNTIME_UNSUPPORTED_MESSAGE = "Game unavailable"
+
+
+def _is_scratch_game(gameid: str) -> bool:
+    """True when the installed app carries a Scratch project."""
+    return is_scratch_payload(app_dir(gameid))
 
 
 class GameRemovedError(RuntimeError):
@@ -653,6 +689,24 @@ def start_game_process(gameid: str) -> dict:
         return None
     if not app_venv_ready(gameid):
         _log.error("Refusing to start game %s: virtualenv is not ready", gameid)
+        return None
+    # A Scratch game runs on the shared Node runtime rather than in its own
+    # virtualenv, so the venv check above says nothing about whether it can
+    # actually start. Refuse the launch instead of letting the runner fail
+    # after the display has already switched to the loading image.
+    # Short-circuit on the cheap check first: is_installed() hashes every bundled
+    # source, and most launches are Python games.
+    if _is_scratch_game(gameid) and not scratch_runtime.is_installed():
+        _log.warning("Refusing to start Scratch game %s: runtime is not installed", gameid)
+        # A device with no Node at all never fixes itself, so say so instead of
+        # promising a retry that will not come. Everything else is still being
+        # provisioned and will resolve on its own.
+        message = (
+            SCRATCH_RUNTIME_UNSUPPORTED_MESSAGE
+            if not scratch_runtime.node_abi()
+            else SCRATCH_RUNTIME_MISSING_MESSAGE
+        )
+        _notify_launch_blocked(message)
         return None
     shm_name = "game_shm"
     shm_size = 128 * 160 * 3 + 1

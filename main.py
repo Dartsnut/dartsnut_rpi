@@ -54,6 +54,7 @@ from widget_lifecycle import (
 from game_lifecycle import (
     load_menu_game_list,
     refresh_menu_game_list_if_requested,
+    set_launch_blocked_notifier,
     shutdown_preview_worker,
     start_game_process,
     term_game_process,
@@ -61,6 +62,7 @@ from game_lifecycle import (
     local_game_version_matches,
     remove_local_game_folder,
 )
+from runtime import scratch_runtime
 import runtime.machine_api as machine_api
 from machine_state_service import (
     init_machine_state_service,
@@ -895,6 +897,14 @@ _sideload_manager = SideloadSessionManager(
     restore_production=_restore_production_after_sideload,
 )
 ctx.sideload_manager = _sideload_manager
+
+# A refused game launch surfaces on the display. The callback lives here because
+# the display instance does, and game_lifecycle cannot import main.
+set_launch_blocked_notifier(lambda message: display.show_snackbar(message))
+
+# One shared Scratch runtime per device, provisioned in the background so boot
+# stays responsive and a first-run install cannot block the menu.
+scratch_runtime.start_boot_provisioning()
 
 start_background_subsystems(
     dartsnut=display,

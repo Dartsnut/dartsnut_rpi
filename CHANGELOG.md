@@ -19,6 +19,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - feat: rebuild the settings root as seven flat rows — Name, IP and Version are read-only, Volume and Brightness adjust in place, Connection holds App Connection (Bluetooth QR), Controllers and WiFi, and System holds Calibration and Reset device — replacing the former Display and About Device pages
 
 ### Added
+- feat: run uploaded Scratch 3 (`.sb3`) projects as games — a payload is a single `.sb3`, the firmware writes the launch shim and an empty-dependency manifest, and the game appears in the picker and launches like any other game
+- feat: deliver darts and face buttons into a Scratch project — each throw fires a `dart` broadcast with `dart_x`/`dart_y`/`dart_index`, hits outside the letterboxed stage are dropped, and the buttons map to standard Scratch key names
+- feat: provision one shared Scratch runtime per device at `/var/lib/dartsnut/scratch-runtime`, installed in the background on first boot and retried until it succeeds
+- feat: refuse a Scratch game launch while the runtime is not installed, showing `Preparing game...` instead of failing after the loading image
 - feat: publish the associated Wi-Fi RSSI as `state.rssi` (dBm) alongside `ssid`/`ip_address` in the remote device row
 - feat: serve on-demand sshx remote shells from the watchdog through a new `remote_device_sshx` row — lazy install retried until `/usr/local/bin/sshx` exists, the link published to the client while the session runs, a 300s lifetime, startup reaping of stale sessions, and requests accepted even when the row still carries the watchdog's own `last_update_source`
 

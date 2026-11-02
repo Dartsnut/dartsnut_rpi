@@ -1,0 +1,173 @@
+---
+title: Run a Scratch 3 project as a game
+nav_order: 4
+---
+
+# Run a Scratch 3 (`.sb3`) project as a game
+
+A device can run an ordinary Scratch 3 project. You ship a `.sb3`; the firmware
+supplies everything else. The game then appears in the picker, launches like any
+other game, and runs on the shared Scratch runtime.
+
+## What you ship
+
+A tarball whose root contains **exactly one** `.sb3` and nothing else that
+matters:
+
+```text
+mygame/
+└── game.sb3
+```
+
+Do not ship `main.py`, `pyproject.toml`, or a backend sidecar. The firmware
+generates the launch files itself and takes the game's identity (name, version,
+preview) from the backend it downloaded the payload from.
+
+Two rules are enforced at install time, so you find out immediately rather than
+when a player launches the game:
+
+| Rule | Why |
+|---|---|
+| Exactly one `.sb3` at the payload root | An ambiguous payload is refused instead of resolved by directory order |
+| No unsupported extensions | Speech, translation, and video sensing need a network endpoint or a camera |
+
+Supported extension: **pen**. Refused: **music**, **text2speech**,
+**translate**, **videoSensing** — and any project that loads custom extension
+URLs.
+
+Music is refused rather than allowed silently: the device has no audio context,
+and a note block raises an error from the step loop that stops the game. Better
+there is no audio path at all — sound blocks outside the music extension are
+simply ignored. Projects that load custom extension URLs are
+also refused, because a device may have no network when the project loads.
+
+Any `main.py` or `pyproject.toml` you include is overwritten. That is
+deliberate — it keeps a payload a plain Scratch project, and it means a Scratch
+game cannot introduce Python code onto the device.
+
+## The display
+
+The play area is 128×128, but the Scratch stage is 480×360 (4:3), so the stage is
+letterboxed to **128×96** with 16 black rows above and below. Design for the
+stage, not the play area.
+
+Dart hits that land in those black bands are **dropped**. They are not clamped to
+the nearest edge and they do not fire the dart event, so a throw that visibly
+missed the stage cannot score.
+
+## Reacting to darts
+
+Each physical dart reports **once** per throw. A slot re-arms only after that
+dart has been pulled for 0.2 seconds, which is what stops one dart from scoring
+every frame.
+
+A hit sets three stage variables and then broadcasts:
+
+| Variable | Meaning |
+|---|---|
+| `dart_x` | Hit position on the stage, in Scratch coordinates |
+| `dart_y` | Hit position on the stage, in Scratch coordinates |
+| `dart_index` | Which dart (0–11) |
+
+Create those variables on the Stage, then use a **when I receive `dart`** hat:
+
+```text
+when I receive [dart]
+  go to x: (dart_x) y: (dart_y)
+  change [score] by (1)
+```
+
+The variables are only written if your project declares them; a project without
+them simply receives the broadcast.
+
+## Reacting to buttons
+
+The five face buttons arrive as ordinary key presses, so the built-in key hats
+work with no special handling:
+
+| Button | Scratch key |
+|---|---|
+| A | `space` |
+| B | `x` |
+| Up | `up arrow` |
+| Down | `down arrow` |
+| Left | `left arrow` |
+| Right | `right arrow` |
+
+Home and reserved have no Scratch equivalent and are ignored.
+
+The green flag runs automatically on launch. There is no mouse, so build any
+menus on key hats.
+
+## Costume format
+
+The device sizes a vector costume from its `viewBox`. If a costume declares
+width and height but no `viewBox`, **install derives one** — so a converted or
+hand-made SVG installs and plays correctly with no action from you.
+
+If a costume has neither a `viewBox` nor width and height, the device **refuses
+the install** rather than shipping artwork it cannot size. Add dimensions and
+re-export from the Scratch editor in that case.
+
+Bitmap (PNG) costumes have no constraint.
+
+## What is not provided
+
+- **Sound.** There is no audio path. The music extension is refused at install
+  because its blocks raise rather than no-op; ordinary sound blocks are
+  ignored.
+- **Speech, translation, video sensing.** Refused at install (see above).
+- **Microphone, camera, and the other hardware extensions.** A device has none of
+  this hardware.
+
+## Testing on your computer
+
+The device runs unmodified upstream Scratch packages
+(`@scratch/scratch-vm` and `@scratch/scratch-render`), so a project that works in
+Scratch works on the device within the display and extension limits above. Test
+in Scratch first; the device is a deployment target, not a separate platform.
+
+To see the runner's view of a device without hardware, temporarily set
+`DARTSNUT_SCRATCH_RUNTIME_DIR` and `DARTSNUT_NODE_BIN` and invoke the shim
+directly:
+
+```bash
+cd /home/rpi/dartsnut_rpi/apps/<game_id>
+apps/<game_id>/.venv/bin/python main.py --shm game_shm --data-store /tmp/t
+```
+
+If the display segment does not exist, the runner still steps the VM and reports
+its own errors on stderr; it degrades to "no input" rather than crashing when the
+input segment is missing.
+
+## When a Scratch game will not start
+
+The device refuses to launch a Scratch game if the shared runtime is not yet
+installed, and shows **Preparing game…** instead. The runtime is provisioned
+once per device on first boot and retried in the background until it succeeds, so
+this resolves itself on a device that started without network.
+
+Check the service log for the reason:
+
+```bash
+sudo journalctl -u dartsnut_python.service | grep -i "scratch runtime"
+```
+
+The runtime lives outside the firmware checkout, in
+`/var/lib/dartsnut/scratch-runtime`, so it survives firmware updates. It is
+rebuilt automatically when a firmware update changes the runner or its pinned
+dependencies, or when Node itself changes version.
+
+The WebGL and canvas modules install from prebuilt arm64 binaries on the target
+image (Node 20 / ABI 115), so a device needs no compiler. A first install still
+downloads roughly 300 MB of packages, which is why it happens in the background
+and retries rather than blocking boot.
+
+> **Validated on x86/macOS development hosts so far; a Raspberry Pi run of the
+> first install and one game launch is still outstanding.**
+
+## Licensing
+
+The bundled Scratch runtime is **AGPL-3.0-only** and is conveyed unmodified. See
+`THIRD_PARTY_NOTICES.md` and `docs/adr/0001-scratch-runtime-agpl.md`. Dartsnut is
+not affiliated with or endorsed by the Scratch Foundation.

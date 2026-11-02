@@ -12,3 +12,5 @@ xvfb
 libsdl2-dev
 libgpiod-dev
 gpiod
+nodejs
+npm
