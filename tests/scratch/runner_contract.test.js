@@ -351,3 +351,51 @@ test('a centred disc lands centred in the band with the expected radius', () => 
     assert.ok(Math.abs((bounds.minY + bounds.maxY) / 2 - mid) <= 2, 'disc is not vertically centred');
     assert.ok(bounds.count > 2500 && bounds.count < 4000, `disc area ${bounds.count} is not ~3217`);
 });
+
+
+test('the last source row is sampled, not skipped', () => {
+    // Scaling by stageHeight/height leaves a constant residue, so the top rows
+    // of the stage were never read (GL row 359 of 0..359 went unrendered). A
+    // single-row bar is the only fixture that can see this: a disc or a full
+    // fill looks identical either way.
+    const g = computeGeometry();
+    const stage = new Uint8Array(STAGE.width * STAGE.height * 4);
+    for (let x = 0; x < STAGE.width; x++) {
+        const o = ((STAGE.height - 1) * STAGE.width + x) * 4;
+        stage[o] = 0; stage[o + 1] = 255; stage[o + 2] = 0; stage[o + 3] = 255;
+    }
+    const out = Buffer.alloc(PANEL.width * PANEL.height * 3);
+    blitStageIntoPanel(stage, STAGE.width, STAGE.height, out);
+
+    const bounds = panelBounds(out, isGreen);
+    assert.ok(bounds.count > 0, 'the top stage row was never drawn');
+    assert.strictEqual(bounds.minY, g.oy, 'the top stage row must be the first band row');
+});
+
+test('the first source row is sampled too', () => {
+    // GL row 0 is the BOTTOM of the image; it must land on the band's last row.
+    const g = computeGeometry();
+    const stage = new Uint8Array(STAGE.width * STAGE.height * 4);
+    for (let x = 0; x < STAGE.width; x++) {
+        const o = (0 * STAGE.width + x) * 4;
+        stage[o] = 0; stage[o + 1] = 255; stage[o + 2] = 0; stage[o + 3] = 255;
+    }
+    const out = Buffer.alloc(PANEL.width * PANEL.height * 3);
+    blitStageIntoPanel(stage, STAGE.width, STAGE.height, out);
+
+    const bounds = panelBounds(out, isGreen);
+    assert.ok(bounds.count > 0, 'the bottom stage row was never drawn');
+    assert.strictEqual(bounds.maxY, g.oy + g.height - 1);
+});
+
+test('a full-stage fill covers the band exactly once', () => {
+    const g = computeGeometry();
+    const stage = new Uint8Array(STAGE.width * STAGE.height * 4);
+    for (let i = 0; i < stage.length; i += 4) {
+        stage[i] = 0; stage[i + 1] = 255; stage[i + 2] = 0; stage[i + 3] = 255;
+    }
+    const out = Buffer.alloc(PANEL.width * PANEL.height * 3);
+    blitStageIntoPanel(stage, STAGE.width, STAGE.height, out);
+    const bounds = panelBounds(out, isGreen);
+    assert.strictEqual(bounds.count, g.width * g.height);
+});

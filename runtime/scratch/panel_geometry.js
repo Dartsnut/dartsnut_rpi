@@ -62,11 +62,15 @@ function blitStageIntoPanel (stagePixels, stageWidth, stageHeight, out) {
     const g = computeGeometry();
     const width = Math.min(g.width, PANEL.width);
     const height = Math.min(g.height, PANEL.height);
-    const xStep = stageWidth / width;
-    const yStep = stageHeight / height;
+    // Map the *last* output index onto the last source index. Scaling by
+    // stageHeight/height instead leaves the residue constant, so the final rows
+    // of the stage are never sampled and content shifts by a few rows: at
+    // 480x360 -> 96 rows that silently dropped GL rows 357-359.
+    const xStep = width > 1 ? (stageWidth - 1) / (width - 1) : 0;
+    const yStep = height > 1 ? (stageHeight - 1) / (height - 1) : 0;
     for (let y = 0; y < height; y++) {
         // GL rows are bottom-up; panel rows are top-down.
-        const srcRow = Math.floor((height - 1 - y) * yStep) * stageWidth * 4;
+        const srcRow = Math.floor(stageHeight - 1 - y * yStep) * stageWidth * 4;
         const dstRow = ((g.oy + y) * PANEL.width + g.ox) * 3;
         for (let x = 0; x < width; x++) {
             const src = srcRow + Math.floor(x * xStep) * 4;
