@@ -220,6 +220,39 @@ def _run_npm_install(directory: str) -> None:
         )
 
 
+# Modules that must load before a stamp is written. `jsdom` is the one that has
+# actually broken: a version requiring a newer Node installs cleanly and then
+# throws at require time, so a stamp would certify an install that cannot run.
+# `gl` is deliberately absent here: it needs an X display, which provisioning
+# must not depend on.
+REQUIRED_MODULES = ("jsdom",)
+
+
+def _modules_load(directory: str) -> bool:
+    """True when the installed tree can actually be required."""
+    script = ";".join(f"require({name!r})" for name in REQUIRED_MODULES)
+    try:
+        result = subprocess.run(
+            [_node_bin(), "-e", script],
+            cwd=directory,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+    except (OSError, subprocess.SubprocessError) as e:
+        _log.error("scratch runtime: cannot run the load check: %s", e)
+        return False
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout or "").strip().splitlines()[:3]
+        _log.error(
+            "scratch runtime: installed tree does not load (node %s): %s",
+            node_abi() or "?",
+            " | ".join(detail),
+        )
+        return False
+    return True
+
+
 def ensure_installed(*, force: bool = False) -> bool:
     """Provision the runtime if it is missing or stale. Idempotent.
 
@@ -258,6 +291,12 @@ def _install_locked() -> bool:
     except Exception as e:
         _log.error("scratch runtime: install failed: %s", e)
         # Leave no stamp: the next boot retries from a clean expectation.
+        _remove_stamp()
+        return False
+
+    # A tree that installs but cannot be required is worse than a failed
+    # install: it would stamp as ready and fail on every launch instead.
+    if not _modules_load(directory):
         _remove_stamp()
         return False
 

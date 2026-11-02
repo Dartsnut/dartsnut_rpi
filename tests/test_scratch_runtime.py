@@ -43,6 +43,19 @@ def bundled_sources(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 @pytest.fixture(autouse=True)
+def modules_load(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The load check spawns real Node against a fake tree; stub the verdict."""
+    calls: list[str] = []
+
+    def _loads(directory: str) -> bool:
+        calls.append(directory)
+        return True
+
+    monkeypatch.setattr(scratch_runtime, "_modules_load", _loads)
+    return calls
+
+
+@pytest.fixture(autouse=True)
 def fixed_abi(monkeypatch: pytest.MonkeyPatch) -> None:
     """Pin the Node ABI so these tests do not depend on the host's Node."""
     # Prime the cache instead of replacing node_abi, so the ABI tests below can
@@ -387,3 +400,35 @@ def test_install_uses_the_lockfile_not_the_manifest(
     assert "ci" in npm_calls[0], f"expected npm ci, got {npm_calls[0]}"
     # The lockfile has to be staged beside the manifest or ci cannot run.
     assert (runtime_dir / scratch_runtime.LOCKFILE_FILENAME).is_file()
+
+
+def test_a_tree_that_cannot_be_required_is_not_stamped(
+    runtime_dir: Path, bundled_sources: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The device proved this: an install can succeed and still be unloadable.
+
+    jsdom 30 installed cleanly on Node 20 and then threw at require time. A
+    stamp would have certified it as ready and failed on every launch.
+    """
+    monkeypatch.setattr(scratch_runtime, "_run_npm_install", _fake_install())
+    monkeypatch.setattr(scratch_runtime, "_modules_load", lambda directory: False)
+
+    assert scratch_runtime.ensure_installed() is False
+    assert not (runtime_dir / scratch_runtime.STAMP_FILENAME).exists()
+    assert scratch_runtime.is_installed() is False
+
+
+def test_the_load_check_runs_after_installing_and_before_stamping(
+    runtime_dir: Path, bundled_sources: Path, monkeypatch: pytest.MonkeyPatch, modules_load
+) -> None:
+    monkeypatch.setattr(scratch_runtime, "_run_npm_install", _fake_install())
+
+    assert scratch_runtime.ensure_installed() is True
+    assert modules_load == [str(runtime_dir)]
+
+
+def test_the_load_check_names_the_modules_it_requires() -> None:
+    # jsdom is the dependency that broke on the device; gl is excluded because
+    # it needs an X display that provisioning must not depend on.
+    assert "jsdom" in scratch_runtime.REQUIRED_MODULES
+    assert "gl" not in scratch_runtime.REQUIRED_MODULES
