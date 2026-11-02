@@ -31,7 +31,8 @@ const {
     STAGE,
     computeGeometry,
     isInsideStage,
-    panelToScratch
+    panelToScratch,
+    blitStageIntoPanel
 } = require(path.join(SCRATCH_DIR, 'panel_geometry.js'));
 
 const BUTTONS = {a: 1, b: 2, up: 4, right: 8, left: 16, down: 32, home: 64, reserved: 128};
@@ -250,4 +251,103 @@ test('button bits match the order the firmware publishes', () => {
     assert.deepStrictEqual(BUTTONS, {
         a: 1, b: 2, up: 4, right: 8, left: 16, down: 32, home: 64, reserved: 128
     });
+});
+
+
+// --- Panel blit ---------------------------------------------------------------
+//
+// The GL readback is bottom-up and the panel is top-down, so the flip is the
+// easiest thing to get wrong and the hardest to notice: a flipped stage still
+// fills the band and still changes when a dart lands. These build stage pixels
+// directly, so they need no GL context.
+
+function stageWithBlock(rowFromTop, colFromLeft, height, width, colour) {
+    // GL rows are bottom-up, so "row from top" maps to SH - 1 - row.
+    const px = new Uint8Array(STAGE.width * STAGE.height * 4);
+    const top = STAGE.height - 1 - rowFromTop;
+    for (let y = top; y > top - height; y--) {
+        for (let x = colFromLeft; x < colFromLeft + width; x++) {
+            const o = (y * STAGE.width + x) * 4;
+            px[o] = colour[0]; px[o + 1] = colour[1]; px[o + 2] = colour[2]; px[o + 3] = 255;
+        }
+    }
+    return px;
+}
+
+function panelBounds(out, predicate) {
+    let minY = Infinity, maxY = -Infinity, minX = Infinity, maxX = -Infinity, count = 0;
+    for (let y = 0; y < PANEL.height; y++) {
+        for (let x = 0; x < PANEL.width; x++) {
+            const o = (y * PANEL.width + x) * 3;
+            if (!predicate(out[o], out[o + 1], out[o + 2])) continue;
+            count++;
+            if (y < minY) minY = y;
+            if (y > maxY) maxY = y;
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+        }
+    }
+    return {count, minY, maxY, minX, maxX};
+}
+
+const GREEN = [0, 255, 0];
+const isGreen = (r, g, b) => g > 200 && r < 60 && b < 60;
+
+test('the blit does not flip the stage vertically', () => {
+    const g = computeGeometry();
+    // A block at the very top of the stage image must appear at the top of the band.
+    const out = Buffer.alloc(PANEL.width * PANEL.height * 3);
+    blitStageIntoPanel(stageWithBlock(0, 0, 40, 40, GREEN), STAGE.width, STAGE.height, out);
+
+    const bounds = panelBounds(out, isGreen);
+    assert.ok(bounds.count > 0, 'nothing drawn');
+    assert.strictEqual(bounds.minY, g.oy, 'top row of the stage must be the first row of the band');
+    assert.strictEqual(bounds.minX, g.ox);
+    assert.ok(bounds.maxY < g.oy + 20, `block spans too far down: ${bounds.maxY}`);
+});
+
+test('the blit stays inside the letterbox band', () => {
+    const out = Buffer.alloc(PANEL.width * PANEL.height * 3);
+    // Fill the whole stage: every panel pixel written must still be in the band.
+    const stage = new Uint8Array(STAGE.width * STAGE.height * 4);
+    for (let i = 0; i < stage.length; i += 4) {
+        stage[i] = 10; stage[i + 1] = 255; stage[i + 2] = 10; stage[i + 3] = 255;
+    }
+    blitStageIntoPanel(stage, STAGE.width, STAGE.height, out);
+
+    const g = computeGeometry();
+    const bounds = panelBounds(out, isGreen);
+    assert.strictEqual(bounds.count, g.width * g.height,
+        'the band should be exactly filled, and nothing outside it');
+    assert.strictEqual(bounds.minY, g.oy);
+    assert.strictEqual(bounds.maxY, g.oy + g.height - 1);
+});
+
+test('a centred disc lands centred in the band with the expected radius', () => {
+    const stage = new Uint8Array(STAGE.width * STAGE.height * 4);
+    const cx = STAGE.width / 2, cy = STAGE.height / 2, r = 120;
+    for (let y = 0; y < STAGE.height; y++) {
+        for (let x = 0; x < STAGE.width; x++) {
+            if ((x - cx) ** 2 + (y - cy) ** 2 > r * r) continue;
+            const o = (y * STAGE.width + x) * 4;
+            stage[o] = 255; stage[o + 1] = 213; stage[o + 2] = 0; stage[o + 3] = 255;
+        }
+    }
+    const out = Buffer.alloc(PANEL.width * PANEL.height * 3);
+    blitStageIntoPanel(stage, STAGE.width, STAGE.height, out);
+
+    const isYellow = (r_, g_, b_) => r_ > 180 && g_ > 150 && b_ < 110;
+    const bounds = panelBounds(out, isYellow);
+    const g = computeGeometry();
+    const mid = g.oy + Math.floor(g.height / 2);
+
+    // No hole in the middle: a split disc was a real symptom once, so assert
+    // the middle row is filled solid across the disc.
+    const midRow = out.subarray((mid * PANEL.width) * 3, (mid * PANEL.width + PANEL.width) * 3);
+    let midRun = 0;
+    for (let i = 0; i < midRow.length; i += 3) if (isYellow(midRow[i], midRow[i + 1], midRow[i + 2])) midRun++;
+    assert.ok(midRun > 40, `centre row only ${midRun} yellow px`);
+
+    assert.ok(Math.abs((bounds.minY + bounds.maxY) / 2 - mid) <= 2, 'disc is not vertically centred');
+    assert.ok(bounds.count > 2500 && bounds.count < 4000, `disc area ${bounds.count} is not ~3217`);
 });

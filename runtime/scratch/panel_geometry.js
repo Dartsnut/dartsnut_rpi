@@ -53,6 +53,31 @@ function scratchToPanel(x, y) {
     };
 }
 
+// Stage pixels (GL is bottom-up RGBA) -> RGB888, placed in the letterbox band.
+//
+// Pure geometry, deliberately kept here rather than in the runner: this module
+// has no native dependencies, so the flip and the sampling can be tested without
+// a GL context.
+function blitStageIntoPanel (stagePixels, stageWidth, stageHeight, out) {
+    const g = computeGeometry();
+    const width = Math.min(g.width, PANEL.width);
+    const height = Math.min(g.height, PANEL.height);
+    const xStep = stageWidth / width;
+    const yStep = stageHeight / height;
+    for (let y = 0; y < height; y++) {
+        // GL rows are bottom-up; panel rows are top-down.
+        const srcRow = Math.floor((height - 1 - y) * yStep) * stageWidth * 4;
+        const dstRow = ((g.oy + y) * PANEL.width + g.ox) * 3;
+        for (let x = 0; x < width; x++) {
+            const src = srcRow + Math.floor(x * xStep) * 4;
+            const dst = dstRow + x * 3;
+            out[dst] = stagePixels[src];
+            out[dst + 1] = stagePixels[src + 1];
+            out[dst + 2] = stagePixels[src + 2];
+        }
+    }
+}
+
 module.exports = {
     PANEL,
     PLAY,
@@ -61,5 +86,6 @@ module.exports = {
     computeGeometry,
     isInsideStage,
     panelToScratch,
-    scratchToPanel
+    scratchToPanel,
+    blitStageIntoPanel
 };

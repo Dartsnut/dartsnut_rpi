@@ -29,7 +29,8 @@ const {
     STAGE,
     computeGeometry,
     isInsideStage,
-    panelToScratch
+    panelToScratch,
+    blitStageIntoPanel
 } = require('./panel_geometry');
 const {SharedMemory, DartReader, DART_COUNT} = require('./shm_abi');
 
@@ -213,33 +214,6 @@ function openShm ({displayName = 'game_shm', inputName = 'pdoshm'} = {}) {
         readButtonMask: () => (input ? input.readByte(0) : 0),
         readNewDartHits: () => (dartReader ? dartReader.readNewDartHits() : [])
     };
-}
-
-// Stage pixels (GL is bottom-up, RGBA, 480x360) -> RGB888 in the 128x96 band.
-//
-// The stage must render at its authored 480x360: at 128x96 the renderer stopped
-// drawing sprites altogether (verified on device), so shrinking the canvas is not
-// an option. The downscale is therefore a nearest-neighbour sample here rather
-// than a canvas resample, which was the expensive half of the old path.
-function blitStageIntoPanel (stagePixels, stageWidth, stageHeight, out) {
-    const geometry = computeGeometry();
-    const width = Math.min(geometry.width, PANEL.width);
-    const height = Math.min(geometry.height, PANEL.height);
-    const xStep = stageWidth / width;
-    const yStep = stageHeight / height;
-    for (let y = 0; y < height; y++) {
-        // GL rows are bottom-up; panel rows are top-down.
-        const srcY = Math.floor((height - 1 - y) * yStep);
-        const srcRow = srcY * stageWidth * 4;
-        const dstRow = ((geometry.oy + y) * PANEL.width + geometry.ox) * 3;
-        for (let x = 0; x < width; x++) {
-            const src = srcRow + Math.floor(x * xStep) * 4;
-            const dst = dstRow + x * 3;
-            out[dst] = stagePixels[src];
-            out[dst + 1] = stagePixels[src + 1];
-            out[dst + 2] = stagePixels[src + 2];
-        }
-    }
 }
 
 // Kept for the 480x360 path and for callers that want a filtered downscale.
