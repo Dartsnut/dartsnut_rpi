@@ -215,26 +215,29 @@ function openShm ({displayName = 'game_shm', inputName = 'pdoshm'} = {}) {
     };
 }
 
-// The stage render size. Rendering at the panel's own stage resolution (the
-// 128x96 band a 4:3 stage occupies inside the 128x128 play area) instead of
-// 480x360 cuts the per-frame cost on a Pi 4 from ~30 ms to ~2 ms: readPixels
-// dominates at the larger size, and the extra pixels are thrown away by the
-// downscale anyway. Cost is aliasing on sprite edges, which is invisible at
-// this panel's pixel pitch.
-const RENDER = {width: 128, height: 96};
-
-// Stage pixels (GL is bottom-up, RGBA) -> RGB888, placed in the letterbox band.
-function blitStageIntoPanel (stagePixels, out) {
+// Stage pixels (GL is bottom-up, RGBA, 480x360) -> RGB888 in the 128x96 band.
+//
+// The stage must render at its authored 480x360: at 128x96 the renderer stopped
+// drawing sprites altogether (verified on device), so shrinking the canvas is not
+// an option. The downscale is therefore a nearest-neighbour sample here rather
+// than a canvas resample, which was the expensive half of the old path.
+function blitStageIntoPanel (stagePixels, stageWidth, stageHeight, out) {
     const geometry = computeGeometry();
-    const width = Math.min(RENDER.width, geometry.width);
-    const height = Math.min(RENDER.height, geometry.height);
+    const width = Math.min(geometry.width, PANEL.width);
+    const height = Math.min(geometry.height, PANEL.height);
+    const xStep = stageWidth / width;
+    const yStep = stageHeight / height;
     for (let y = 0; y < height; y++) {
-        const src = (RENDER.height - 1 - y) * RENDER.width * 4;
-        const dst = ((geometry.oy + y) * PANEL.width + geometry.ox) * 3;
+        // GL rows are bottom-up; panel rows are top-down.
+        const srcY = Math.floor((height - 1 - y) * yStep);
+        const srcRow = srcY * stageWidth * 4;
+        const dstRow = ((geometry.oy + y) * PANEL.width + geometry.ox) * 3;
         for (let x = 0; x < width; x++) {
-            out[dst + x * 3] = stagePixels[src + x * 4];
-            out[dst + x * 3 + 1] = stagePixels[src + x * 4 + 1];
-            out[dst + x * 3 + 2] = stagePixels[src + x * 4 + 2];
+            const src = srcRow + Math.floor(x * xStep) * 4;
+            const dst = dstRow + x * 3;
+            out[dst] = stagePixels[src];
+            out[dst + 1] = stagePixels[src + 1];
+            out[dst + 2] = stagePixels[src + 2];
         }
     }
 }
@@ -284,7 +287,7 @@ async function main () {
         process.exit(2);
     }
 
-    const {vm, renderer, gl, stageWidth, stageHeight} = bootVm(RENDER.width, RENDER.height);
+    const {vm, renderer, gl, stageWidth, stageHeight} = bootVm();
     const device = openShm({displayName: args.shm});
     const input = createInputBridge(vm, {scratchVars: args.scratchVars});
     const letterboxIntoPanel = createLetterboxer();
@@ -324,7 +327,7 @@ async function main () {
             renderer.draw();
             gl.readPixels(0, 0, stageWidth, stageHeight, gl.RGBA, gl.UNSIGNED_BYTE, stagePixels);
             panelBytes.fill(0);
-            blitStageIntoPanel(stagePixels, panelBytes);
+            blitStageIntoPanel(stagePixels, stageWidth, stageHeight, panelBytes);
             if (device.display.byteAt(0) !== 2) {
                 device.display.write(1, panelBytes);
                 device.display.setByte(0, 0);
@@ -346,7 +349,6 @@ if (require.main === module) {
 }
 
 module.exports = {
-    RENDER,
     blitStageIntoPanel,
     bootVm,
     createInputBridge,
