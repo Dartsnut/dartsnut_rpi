@@ -166,6 +166,31 @@ and retries rather than blocking boot.
 > **Validated on x86/macOS development hosts so far; a Raspberry Pi run of the
 > first install and one game launch is still outstanding.**
 
+## Maintaining the runtime
+
+Two constraints come from the device, not from taste. Both were found only on
+hardware, so a change that violates either will pass on a development machine and
+fail on a panel.
+
+**Node version.** The runtime's dependencies must load on the Node the image
+ships (trixie: 20.19, ABI 115). `jsdom` is the sensitive one — version 30
+requires Node 22 and pulls an `undici` that calls `zlib.createZstdDecompress` at
+require time, which does not exist on 20. It is pinned to 29, whose range starts
+at `^20.19.0`. A development machine on Node 24 accepts 30 happily, so this
+cannot be caught locally. `ensure_installed` now refuses to write its stamp
+unless `jsdom` actually loads, which turns this class of mistake into a retried
+install instead of a game that dies on launch.
+
+**X display.** The WebGL binding (`gl`) resolves through GLX on Linux, so
+creating a context needs an X display even on a headless panel.
+`dartsnut_xvfb.service` runs `Xvfb :99`, and the firmware unit sets
+`DISPLAY=:99`; game processes inherit it. Removing that unit — or dropping the
+`Environment=` line as unused — breaks every Scratch launch with
+`Could not open the default X display`. It is listed in `update.sh` and in
+`dev_scripts/release_squash_merge.sh`'s allowlist, and the allowlist enumerates
+units individually, so a new unit must be added there too or devices never
+receive it.
+
 ## Licensing
 
 The bundled Scratch runtime is **AGPL-3.0-only** and is conveyed unmodified. See
