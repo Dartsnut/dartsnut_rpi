@@ -12,10 +12,13 @@
     "@scratch/scratch-vm": "15.3.0",
     "canvas": "3.2.3",
     "gl": "9.0.0-rc.10",
-    "jsdom": "30.1.3"
+    "jsdom": "29.0.0"
   },
   "allowScripts": {
     "canvas@3.2.3": true,
     "gl@9.0.0-rc.10": true
+  },
+  "engines": {
+    "node": ">=20.19"
   }
 }
