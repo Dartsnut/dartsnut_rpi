@@ -21,8 +21,10 @@ We want devices to run `.sb3` Scratch 3 projects. The options considered were:
 Benchmarks taken before this decision: headless `scratch-vm` + `scratch-render`
 on `headless-gl` runs a real project at **0.75–1.7 ms/frame** (600–1300 fps
 ceiling) with 343–388 MB RSS; a 297 MB `node_modules` including a Node runtime
-is required. Performance is not the constraint. The constraint is license scope
-versus 9–18 months of engine work.
+is required. Performance is not the constraint. That 0.75–1.7 ms is the cost of
+one step, not a delivery rate: the panel is 30 Hz and the VM steps at Scratch's
+native 60 Hz, so the deliverable rate is 30 fps by design. The constraint is
+license scope versus 9–18 months of engine work.
 
 ## Decision
 

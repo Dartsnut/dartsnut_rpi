@@ -169,9 +169,36 @@ and retries rather than blocking boot.
 
 ## Maintaining the runtime
 
-Two constraints come from the device, not from taste. Both were found only on
-hardware, so a change that violates either will pass on a development machine and
+Three constraints come from the device, not from taste. They were found only on
+hardware, so a change that violates one will pass on a development machine and
 fail on a panel.
+
+**Frame pacing.** Two rates, and they differ: the VM steps at its native 60 Hz,
+and a frame is presented to the panel at 30 Hz. Stepping must not be tied to the
+panel rate — a project's `wait`, glide, and timer blocks all assume the 60 Hz
+step, so stepping 30 times a second halves every project's speed against the
+editor. Presentation is gated inside the draw the VM already performs
+(`Runtime._step()` ends by drawing), so the extra `renderer.draw()` the runner
+used to issue after each step was a second full GL pass per step. Measured on a
+Pi 4 with one project: the old loop stepped 815 times a second and read back
+every step; it now steps 60.7 and reads back 29.7, holding 34% of one core.
+`frame_clock.js` owns the gate and is tested without a GL context.
+
+**Downscaling.** The stage is 480x360 and the panel band is 128x96, so the blit
+throws away 93% of the picture. It must not *sample* that often: a nearest
+pick drops thin outline strokes between samples, and a sprite comes out with a
+dashed contour, which is what "blurry" looks like on this panel. The blit
+area-averages instead, with integer weights over exact source-pixel coverage
+(`panel_geometry.js`). Against a Lanczos3 downsample of a 4x render, nearest
+scored 28.5 dB and area averaging 40.4 dB. Cost is 5.5 ms per frame on a Pi 4
+(up from 0.6 ms), which is why the plans and the intermediate row buffer are
+built once and reused.
+
+> Do not shrink the drawing buffer to render at panel resolution instead. The
+> renderer's constructor calls `resize(480, 360)`, which pins the viewport over
+> whatever buffer the context has; rendering into a smaller `gl` then draws
+> nothing, offscreen, and reads back black. That is what made an earlier attempt
+> at 128x96 "silently stop drawing sprites".
 
 **Node version.** The runtime's dependencies must load on the Node the image
 ships (trixie: 20.19, ABI 115). `jsdom` is the sensitive one — version 30
