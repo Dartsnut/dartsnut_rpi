@@ -28,7 +28,7 @@ _log = logging.getLogger(__name__)
 # Bundled runner sources, copied into the runtime directory at install time.
 # They sit beside the installed node_modules so `require` resolves normally.
 BUNDLED_SOURCES_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "scratch")
-BUNDLED_SOURCE_FILES = ("sb3_runner.js", "panel_geometry.js", "shm_abi.js", "dom_shim.js")
+BUNDLED_SOURCE_FILES = ("sb3_runner.js", "panel_geometry.js", "shm_abi.js", "dom_shim.js", "frame_clock.js")
 MANIFEST_FILENAME = "package.json"
 LOCKFILE_FILENAME = "package-lock.json"
 STAMP_FILENAME = ".dartsnut_scratch_stamp"

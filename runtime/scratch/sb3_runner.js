@@ -33,6 +33,7 @@ const {
     blitStageIntoPanel
 } = require('./panel_geometry');
 const {SharedMemory, DartReader, DART_COUNT} = require('./shm_abi');
+const {DEFAULT_FPS, frameIntervalMs, nextPresent} = require('./frame_clock');
 
 // Bit order comes from pydartsnut get_buttons().
 const BUTTON_BITS = [
@@ -49,9 +50,12 @@ const BUTTON_KEYS = {
     btn_left: 'ArrowLeft',
     btn_right: 'ArrowRight'
 };
-
-const DEFAULT_FPS = 30;
 const DART_BROADCAST = 'dart';
+
+// How often the shutdown supervisor wakes to check for a signal. The VM's own
+// 60 Hz step timer drives the game; this only bounds how long SIGTERM handling
+// waits, and it yields on every iteration so the signal handler always runs.
+const SHUTDOWN_POLL_MS = 250;
 
 // Stage variables the runner maintains so a project can read dart state without
 // relying on extension blocks. Optional: a project that never declares them
@@ -264,31 +268,42 @@ async function main () {
     const {vm, renderer, gl, stageWidth, stageHeight} = bootVm();
     const device = openShm({displayName: args.shm});
     const input = createInputBridge(vm, {scratchVars: args.scratchVars});
-    const letterboxIntoPanel = createLetterboxer();
 
     await vm.loadProject(fs.readFileSync(found.file));
     vm.greenFlag();
 
-    // Drive the step loop here rather than letting runtime.start() free-run at a
-    // fixed 30 Hz regardless of panel pacing. start() is still required: it is
-    // the only thing that sets currentStepTime, which the sequencer uses as its
-    // per-step work budget. Leave it null and no thread ever advances.
-    vm.runtime.start();
-    clearInterval(vm.runtime._steppingInterval);
-    vm.runtime._steppingInterval = null;
-    const frameMs = 1000 / args.fps;
-    vm.runtime.currentStepTime = frameMs;
-
     const stagePixels = new Uint8Array(stageWidth * stageHeight * 4);
     const panelBytes = Buffer.alloc(PANEL.width * PANEL.height * 3);
-    let running = true;
-    for (const signal of ['SIGINT', 'SIGTERM']) {
-        process.on(signal, () => { running = false; });
-    }
+    const frameMs = frameIntervalMs(args.fps);
+    // performance.now() is monotonic. The panel is often brought up before NTP
+    // settles, and a backward wall-clock step would stretch one interval into a
+    // multi-second freeze; a forward step is harmless but monotonic is free.
+    let deadline = performance.now();
 
-    let nextFrame = Date.now();
-    while (running) {
-        vm.runtime._step();
+    // The VM steps at its own 60 Hz (THREAD_STEP_INTERVAL) and ends every step by
+    // drawing the scene, so that draw is the one place a frame is available. It
+    // is wrapped here rather than after the step so the hook cannot be skipped:
+    // whatever triggers a draw (the step timer, a resize, a pen snapshot) leaves
+    // the framebuffer consistent, and only a draw that lands on a presentation
+    // slot is read back and sent to the panel.
+    //
+    // Presenting on every step instead would read back 480x360 and blit 60 times
+    // a second for a panel that shows 30. Drawing twice per step (the shape this
+    // replaced) did that and doubled the GL work on top of it.
+    const drawScene = renderer.draw.bind(renderer);
+    renderer.draw = () => {
+        drawScene();
+        const now = performance.now();
+        const pacing = nextPresent(deadline, now, frameMs);
+        deadline = pacing.deadline;
+        if (pacing.present) presentFrame();
+    };
+
+    function presentFrame () {
+        // Device input is sampled here rather than on a timer: the panel's frame
+        // is the only consumer, and pydartsnut's 200 ms idle-unblock window is
+        // far longer than a dropped sample, so 30 Hz polling cannot miss a dart
+        // that a faster poll would have caught.
         input.handleButtonMask(device.readButtonMask());
         for (const hit of device.readNewDartHits()) {
             // Off-stage hits (the 16-row letterbox bands) are dropped, not
@@ -297,19 +312,40 @@ async function main () {
             if (!isInsideStage(hit.px, hit.py)) continue;
             input.handleDart(hit);
         }
-        if (Date.now() >= nextFrame) {
-            renderer.draw();
-            gl.readPixels(0, 0, stageWidth, stageHeight, gl.RGBA, gl.UNSIGNED_BYTE, stagePixels);
-            panelBytes.fill(0);
-            blitStageIntoPanel(stagePixels, stageWidth, stageHeight, panelBytes);
-            if (device.display.byteAt(0) !== 2) {
-                device.display.write(1, panelBytes);
-                device.display.setByte(0, 0);
-            }
-            nextFrame = Date.now() + frameMs;
+        gl.readPixels(0, 0, stageWidth, stageHeight, gl.RGBA, gl.UNSIGNED_BYTE, stagePixels);
+        // The letterbox bands are never written below (the blit only covers the
+        // 128x96 stage rect), but the segment outlives this process, so the
+        // bands are cleared each frame rather than once: a stale frame from a
+        // previous project must not survive in the rows this project ignores.
+        panelBytes.fill(0);
+        blitStageIntoPanel(stagePixels, stageWidth, stageHeight, panelBytes);
+        // shm[0] == 2 means the consumer is mid-read; skip this write rather
+        // than tearing the frame it is reading.
+        if (device.display.byteAt(0) !== 2) {
+            device.display.write(1, panelBytes);
+            device.display.setByte(0, 0);
         }
-        await new Promise(resolve => setImmediate(resolve));
     }
+
+    // start() installs the 60 Hz step timer and sets currentStepTime, which is
+    // the sequencer's per-step work budget. Both are wanted as-is; the previous
+    // loop cleared the timer and stepped by hand, which tied script speed to the
+    // panel rate and halved every project's speed against the editor.
+    vm.runtime.start();
+
+    let running = true;
+    for (const signal of ['SIGINT', 'SIGTERM']) {
+        process.on(signal, () => { running = false; });
+    }
+    // The step timer keeps this process alive; the loop only supervises shutdown
+    // and never starves the event loop (it yields on every iteration, including
+    // when a frame overran its slot), so a signal is always delivered.
+    while (running) {
+        await new Promise(resolve => setTimeout(resolve, SHUTDOWN_POLL_MS));
+    }
+    // quit() clears the 60 Hz step timer. Without it the timer outlives this
+    // function, and the draw hook keeps presenting through a closed segment.
+    vm.runtime.quit();
     device.display.close();
     if (device.input) device.input.close();
 }
