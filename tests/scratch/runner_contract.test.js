@@ -367,9 +367,14 @@ test('the last source row is sampled, not skipped', () => {
     const out = Buffer.alloc(PANEL.width * PANEL.height * 3);
     blitStageIntoPanel(stage, STAGE.width, STAGE.height, out);
 
-    const bounds = panelBounds(out, isGreen);
-    assert.ok(bounds.count > 0, 'the top stage row was never drawn');
-    assert.strictEqual(bounds.minY, g.oy, 'the top stage row must be the first band row');
+    // The blit averages every stage row a band row covers, so one green row out
+    // of the 3.75 rows that make the first band row contributes 96/360 of it.
+    // A skipped row would be 0, which is what this pins.
+    const row = (g.oy * PANEL.width) * 3;
+    assert.strictEqual(out[row + 1], Math.round(255 * 96 / 360),
+        'the top stage row must reach the first band row at its covered weight');
+    assert.strictEqual(out[row], 0);
+    assert.strictEqual(out[row + 2], 0);
 });
 
 test('the first source row is sampled too', () => {
@@ -383,9 +388,13 @@ test('the first source row is sampled too', () => {
     const out = Buffer.alloc(PANEL.width * PANEL.height * 3);
     blitStageIntoPanel(stage, STAGE.width, STAGE.height, out);
 
-    const bounds = panelBounds(out, isGreen);
-    assert.ok(bounds.count > 0, 'the bottom stage row was never drawn');
-    assert.strictEqual(bounds.maxY, g.oy + g.height - 1);
+    // The last band row covers top-down rows 356..359, so GL row 0 (top-down
+    // row 359) is 1 of the 3.75 rows averaged into it.
+    const row = ((g.oy + g.height - 1) * PANEL.width) * 3;
+    assert.strictEqual(out[row + 1], Math.round(255 * 96 / 360),
+        'the bottom stage row must reach the last band row');
+    assert.strictEqual(out[row], 0);
+    assert.strictEqual(out[row + 2], 0);
 });
 
 test('a full-stage fill covers the band exactly once', () => {
@@ -398,4 +407,35 @@ test('a full-stage fill covers the band exactly once', () => {
     blitStageIntoPanel(stage, STAGE.width, STAGE.height, out);
     const bounds = panelBounds(out, isGreen);
     assert.strictEqual(bounds.count, g.width * g.height);
+});
+
+test('a thin feature survives the downscale instead of falling between samples', () => {
+    // The blur this replaced: a 1px stage row sampled every 3.75 rows is hit
+    // only when the sample happens to land on it, so a thin outline comes out
+    // as dashes. Averaging spreads each row over the band rows it covers, so a
+    // bar's energy is distributed rather than dropped.
+    const g = computeGeometry();
+    const stage = new Uint8Array(STAGE.width * STAGE.height * 4);
+    // Two adjacent single-row bars, 4 stage rows apart: the old nearest step
+    // (3.75) can land on only one of them.
+    for (const topDownRow of [100, 104]) {
+        const glRow = STAGE.height - 1 - topDownRow;
+        for (let x = 0; x < STAGE.width; x++) {
+            const o = (glRow * STAGE.width + x) * 4;
+            stage[o] = 0; stage[o + 1] = 255; stage[o + 2] = 0; stage[o + 3] = 255;
+        }
+    }
+    const out = Buffer.alloc(PANEL.width * PANEL.height * 3);
+    blitStageIntoPanel(stage, STAGE.width, STAGE.height, out);
+
+    // Both bars must leave a trace. Count band rows with any green at all.
+    const rowsWithInk = new Set();
+    for (let y = 0; y < g.height; y++) {
+        for (let x = 0; x < g.width; x++) {
+            const o = ((g.oy + y) * PANEL.width + g.ox + x) * 3;
+            if (out[o + 1] > 30) { rowsWithInk.add(y); break; }
+        }
+    }
+    assert.ok(rowsWithInk.size >= 2,
+        `both bars must be visible, but ink reached only ${rowsWithInk.size} band row(s)`);
 });

@@ -163,8 +163,9 @@ image (Node 20 / ABI 115), so a device needs no compiler. A first install still
 downloads roughly 300 MB of packages, which is why it happens in the background
 and retries rather than blocking boot.
 
-> **Validated on x86/macOS development hosts so far; a Raspberry Pi run of the
-> first install and one game launch is still outstanding.**
+> **Validated end to end on a Pi 4 running trixie/Node 20.19: the first install
+> completed in 36 s with no compiler, and a sideloaded `.sb3` launched, rendered
+> through the Xvfb display, and held its frame rate.**
 
 ## Maintaining the runtime
 

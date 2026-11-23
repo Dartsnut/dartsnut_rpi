@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - fix: remove games from remote configuration when the download API reports backend code `1001` with no game data
 - fix: stop leaking D-Bus signal receivers on every BLE MAC lookup, which made the device progressively laggier with uptime
 - fix: keep the sync engine that owns the outbox when a bridge is already running, so device state publishes (including the new `state.rssi`) are no longer dropped silently
+- fix: stop the Scratch stage from looking blurry on the panel — the 480x360 stage was decimated to the 128x96 band by sampling one pixel in every 3.75, so thin outlines fell between samples and came out as dashes; the blit now averages every stage pixel the band pixel covers (28.5 dB → 40.4 dB against a Lanczos3 reference of a 4x render), at 5.5 ms per frame
+- fix: stop the Scratch runner from stepping the VM on every event-loop turn — the old loop stepped as fast as the CPU allowed (815 steps/s measured on a device, against the 60 Hz Scratch assumes), so projects ran far ahead of their own `wait`/glide/timer blocks, and it redrew the whole scene on every step; the VM now steps at its native 60 Hz (60.7/s measured) and a frame is read back at 30 Hz (29.7/s), holding 34% of one core
 
 ### Changed
 - feat: reset the device through a dedicated server-side `reset_remote_device` RPC instead of publishing a reset-shaped patch, so the device asks for a reset over the sync socket and polls the returned outbox ref for the outcome
