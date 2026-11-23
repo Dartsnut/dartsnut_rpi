@@ -428,7 +428,84 @@ def test_the_load_check_runs_after_installing_and_before_stamping(
 
 
 def test_the_load_check_names_the_modules_it_requires() -> None:
-    # jsdom is the dependency that broke on the device; gl is excluded because
-    # it needs an X display that provisioning must not depend on.
+    # Both of these have broken on a device by installing cleanly and then
+    # throwing at require time: jsdom needs a newer Node than the image ships,
+    # and gl's native binding can be left unbuilt by its install step.
     assert "jsdom" in scratch_runtime.REQUIRED_MODULES
-    assert "gl" not in scratch_runtime.REQUIRED_MODULES
+    assert "gl" in scratch_runtime.REQUIRED_MODULES
+
+
+def test_requiring_gl_does_not_need_an_x_display() -> None:
+    """The reason gl used to be excluded from the load check was wrong.
+
+    Requiring the package only loads its JS and resolves the binding file;
+    creating a context is what talks to GLX. Provisioning runs without DISPLAY,
+    so if this ever regresses, every install would be refused on a device.
+    """
+    script = "require('gl');"
+    import os
+    import subprocess
+    import shutil
+
+    node = shutil.which("node")
+    if node is None or not os.path.isdir(
+        os.path.join(scratch_runtime.BUNDLED_SOURCES_DIR, "node_modules", "gl")
+    ):
+        import pytest
+
+        pytest.skip("no local node_modules/gl to load")
+
+    env = {key: value for key, value in os.environ.items() if key != "DISPLAY"}
+    result = subprocess.run(
+        [node, "-e", script],
+        cwd=scratch_runtime.BUNDLED_SOURCES_DIR,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env=env,
+    )
+    assert result.returncode == 0, result.stderr or result.stdout
+
+
+def test_the_stamp_is_dropped_before_npm_runs(
+    runtime_dir: Path, bundled_sources: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A launch must not start on a half-installed tree.
+
+    `npm ci` deletes node_modules and rebuilds it. The previous stamp stayed in
+    place across that window, so the launch gate certified a runtime whose
+    binding was gone: on a device this produced "Could not locate the bindings
+    file" from the runner instead of "Preparing game...".
+
+    The stamp must be gone by the time the install starts, not merely when it
+    finishes.
+    """
+    # Get a good install in place first.
+    monkeypatch.setattr(scratch_runtime, "_run_npm_install", _fake_install())
+    assert scratch_runtime.ensure_installed() is True
+    stamp = runtime_dir / scratch_runtime.STAMP_FILENAME
+    assert stamp.exists()
+
+    # Now force a reinstall and check the stamp is already gone when it runs.
+    seen: list[bool] = []
+
+    def _install(directory: str) -> None:
+        seen.append(stamp.exists())
+        os.makedirs(os.path.join(directory, "node_modules"), exist_ok=True)
+
+    monkeypatch.setattr(scratch_runtime, "_run_npm_install", _install)
+    assert scratch_runtime.ensure_installed(force=True) is True
+    assert seen == [False], f"stamp survived into the install: {seen}"
+    assert stamp.exists(), "a successful install must stamp again"
+
+
+def test_a_failed_install_leaves_no_stamp_behind(
+    runtime_dir: Path, bundled_sources: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(scratch_runtime, "_run_npm_install", _fake_install())
+    assert scratch_runtime.ensure_installed() is True
+
+    monkeypatch.setattr(scratch_runtime, "_run_npm_install", _fake_install(succeeds=False))
+    assert scratch_runtime.ensure_installed(force=True) is False
+    assert not (runtime_dir / scratch_runtime.STAMP_FILENAME).exists()
+    assert scratch_runtime.is_installed() is False

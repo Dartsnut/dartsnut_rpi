@@ -220,12 +220,18 @@ def _run_npm_install(directory: str) -> None:
         )
 
 
-# Modules that must load before a stamp is written. `jsdom` is the one that has
-# actually broken: a version requiring a newer Node installs cleanly and then
-# throws at require time, so a stamp would certify an install that cannot run.
-# `gl` is deliberately absent here: it needs an X display, which provisioning
-# must not depend on.
-REQUIRED_MODULES = ("jsdom",)
+# Modules that must load before a stamp is written. Both have broken on a device
+# by installing cleanly and then throwing at require time, which a stamp would
+# certify as ready:
+#
+#   jsdom  a version needing a newer Node installs and then fails on require.
+#   gl     its native binding is built by a prebuild download or node-gyp; when
+#          that step leaves nothing behind, the package is present but the
+#          binding is not, and the runner dies on its first `require('gl')`.
+#
+# Requiring `gl` does NOT need an X display -- only creating a context does, and
+# that is the runner's job, not provisioning's. Verified on a device.
+REQUIRED_MODULES = ("jsdom", "gl")
 
 
 def _modules_load(directory: str) -> bool:
@@ -285,19 +291,27 @@ def _install_locked() -> bool:
         _log.error("scratch runtime: cannot stage bundled sources: %s", e)
         return False
 
+    # Drop the stamp before touching node_modules, not after a failure.
+    #
+    # `npm ci` deletes node_modules and rebuilds it, so between those two points
+    # the runtime is unusable while the previous stamp still says it is ready. A
+    # launch landing in that window starts the runner against a half-installed
+    # tree and dies with "Could not locate the bindings file" -- observed on a
+    # device at the moment an update was triggered. Removing the stamp first
+    # makes the launch gate refuse the game and show "Preparing game..." instead.
+    _remove_stamp()
+
     started = time.monotonic()
     try:
         _run_npm_install(directory)
     except Exception as e:
         _log.error("scratch runtime: install failed: %s", e)
         # Leave no stamp: the next boot retries from a clean expectation.
-        _remove_stamp()
         return False
 
     # A tree that installs but cannot be required is worse than a failed
     # install: it would stamp as ready and fail on every launch instead.
     if not _modules_load(directory):
-        _remove_stamp()
         return False
 
     stamp = expected_stamp()

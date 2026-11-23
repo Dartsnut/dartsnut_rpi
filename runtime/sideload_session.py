@@ -23,6 +23,7 @@ from PIL import Image
 from core.app_env import ensure_sideload_app_venv
 from core.scratch_payload import ScratchPayloadError, prepare_payload
 from core.helpers import subprocess_launch_kwargs, terminate_process_group
+from runtime import scratch_runtime
 
 _log = logging.getLogger(__name__)
 
@@ -178,9 +179,17 @@ class SideloadSessionManager:
         # until the firmware writes one. This has to run before the check below,
         # or the documented sideload path could never start a Scratch game.
         try:
-            prepare_payload(app_path)
+            scratch_project = prepare_payload(app_path)
         except ScratchPayloadError as e:
             raise SideloadError(f"invalid Scratch project: {e}") from e
+        # A Scratch payload runs on the shared Node runtime, so the venv check
+        # below says nothing about whether it can start. Without this gate the
+        # sideload path was the one way to launch a Scratch game against a
+        # missing or half-installed runtime, which fails as an unreadable
+        # "Could not locate the bindings file" from deep inside Node instead of
+        # the firmware's "Preparing game...".
+        if scratch_project and not scratch_runtime.is_installed():
+            raise SideloadError("the Scratch runtime is not ready; try again shortly")
         main_path = os.path.join(app_path, "main.py")
         if not os.path.isfile(main_path):
             raise SideloadError("sideload app main.py not found")

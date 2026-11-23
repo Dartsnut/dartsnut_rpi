@@ -3,6 +3,7 @@ import json
 import threading
 import time
 
+import pytest
 from PIL import Image
 
 from runtime.sideload_session import (
@@ -343,3 +344,45 @@ def test_replacement_start_survives_the_old_process_exit_observer(tmp_path, monk
     assert result["message"] == "Success"
     assert (app / "main.py").is_file()
     manager.stop("session-1")
+
+
+def test_a_scratch_payload_is_refused_while_the_runtime_is_not_ready(tmp_path, monkeypatch):
+    """The sideload path is not a way around the runtime launch gate.
+
+    A Scratch payload runs on the shared Node runtime, so a sideload start used
+    to launch one against a missing or half-installed runtime and fail deep
+    inside Node with "Could not locate the bindings file". The regular game path
+    already refuses this; the sideload path must too.
+    """
+    import zipfile
+
+    from runtime import sideload_session, scratch_runtime
+
+    app = tmp_path / "apps" / ".sideload" / "session-1" / "demo"
+    app.mkdir(parents=True)
+    # A payload the firmware recognises as Scratch: one .sb3 with project.json.
+    with zipfile.ZipFile(app / "game.sb3", "w") as archive:
+        archive.writestr("project.json", json.dumps({"targets": [{"isStage": True}]}))
+
+    started: list[str] = []
+    monkeypatch.setattr(
+        "runtime.sideload_session.terminate_process_group", lambda _pid: None
+    )
+
+    def _popen(*_a, **_k):
+        started.append("popen")
+        return FakeProcess()
+
+    monkeypatch.setattr(scratch_runtime, "is_installed", lambda: False)
+    manager = SideloadSessionManager(
+        apps_dir=str(tmp_path / "apps"),
+        popen=_popen,
+        ensure_venv=lambda _app_path, _app_type: True,
+        start_watchdog=False,
+    )
+
+    with pytest.raises(SideloadError) as excinfo:
+        manager.start(session_id="session-1", app_id="demo")
+
+    assert "not ready" in str(excinfo.value)
+    assert started == [], "the runner must not be launched"
