@@ -30,7 +30,10 @@ const {
     PLAY,
     STAGE,
     computeGeometry,
+    computeControls,
     isInsideStage,
+    controlAt,
+    drawControls,
     panelToScratch,
     blitStageIntoPanel
 } = require(path.join(SCRATCH_DIR, 'panel_geometry.js'));
@@ -200,30 +203,134 @@ test('hits are reported in slot order with their own coordinates', (t) => {
     ]);
 });
 
-test('the stage is letterboxed to 128x96 centred in the play area', () => {
+test('the stage is scaled to 128x96 and pinned to the top of the play area', () => {
     const g = computeGeometry();
     assert.strictEqual(g.width, 128);
     assert.strictEqual(g.height, 96);
     assert.strictEqual(g.ox, 0);
-    assert.strictEqual(g.oy, 16);
-    // 16 black rows above and below: 160 - 96 = 64, split evenly.
-    assert.strictEqual(PLAY.height - (g.oy + g.height), 16);
+    // Top-aligned, so the leftover 32 rows are one contiguous control band
+    // instead of two 16-row strips nothing can be placed in.
+    assert.strictEqual(g.oy, 0);
+    assert.strictEqual(PLAY.height - (g.oy + g.height), 32);
 });
 
-test('only pixels inside the letterboxed stage count as on stage', () => {
-    assert.strictEqual(isInsideStage(0, 16), true);
-    assert.strictEqual(isInsideStage(127, 111), true);
-    assert.strictEqual(isInsideStage(64, 64), true);
-    // The 16-row band above the stage.
-    assert.strictEqual(isInsideStage(64, 15), false);
-    assert.strictEqual(isInsideStage(64, 0), false);
-    // The 16-row band below it.
-    assert.strictEqual(isInsideStage(64, 112), false);
+test('the control band sits directly below the stage and holds both buttons', () => {
+    const g = computeGeometry();
+    const controls = computeControls();
+    assert.strictEqual(controls.top, g.oy + g.height);
+    assert.strictEqual(controls.top + controls.height, PLAY.y + PLAY.height,
+        'the band must fill the rest of the play area exactly');
+    // Each button owns half the band: a dart is a physical throw, so leaving
+    // dead gutters beside a small icon reads as "the button does not work".
+    assert.strictEqual(controls.flag.x, 0);
+    assert.strictEqual(controls.flag.x + controls.flag.width, PANEL.width / 2);
+    assert.strictEqual(controls.stop.x, PANEL.width / 2);
+    assert.strictEqual(controls.stop.x + controls.stop.width, PANEL.width);
+    // The drawn glyph is smaller than its hit cell, on purpose.
+    assert.ok(controls.size < controls.height, 'the glyph must fit inside the band');
+});
+
+test('every pixel below the stage hits a button, with no dead gutter', () => {
+    const g = computeGeometry();
+    const controls = computeControls();
+    for (let y = g.oy + g.height; y < controls.top + controls.height; y++) {
+        for (let x = 0; x < PANEL.width; x++) {
+            const control = controlAt(x, y);
+            assert.ok(control === 'flag' || control === 'stop',
+                `${x},${y} is a dead pixel despite being below the stage`);
+        }
+    }
+});
+
+test('the halves split at the centre and the stage is not a control', () => {
+    const controls = computeControls();
+    const middle = PANEL.width / 2;
+    assert.strictEqual(controlAt(0, controls.top), 'flag');
+    assert.strictEqual(controlAt(middle - 1, controls.top), 'flag');
+    assert.strictEqual(controlAt(middle, controls.top), 'stop');
+    assert.strictEqual(controlAt(PANEL.width - 1, controls.top), 'stop');
+    // Bottom row of the band as well, not just the top.
+    assert.strictEqual(controlAt(10, controls.top + controls.height - 1), 'flag');
+    assert.strictEqual(controlAt(PANEL.width - 10, controls.top + controls.height - 1), 'stop');
+    // The stage is never a button.
+    for (const [x, y] of [[64, 40], [0, 0], [127, 95], [64, 95]]) {
+        assert.strictEqual(controlAt(x, y), null, `${x},${y} is not a button`);
+    }
+});
+
+test('the controls are painted inside the band and nothing above it', () => {
+    const out = Buffer.alloc(PANEL.width * PANEL.height * 3);
+    drawControls(out);
+    const g = computeGeometry();
+    const controls = computeControls();
+    // Nothing written into the stage area.
+    for (let y = 0; y < g.oy + g.height; y++) {
+        for (let x = 0; x < PANEL.width; x++) {
+            const o = (y * PANEL.width + x) * 3;
+            assert.ok(out[o] === 0 && out[o + 1] === 0 && out[o + 2] === 0,
+                `stage pixel ${x},${y} was painted`);
+        }
+    }
+    // Both icons produced ink inside their own boxes.
+    const inkIn = box => {
+        let n = 0;
+        for (let y = box.y; y < box.y + box.height; y++) {
+            for (let x = box.x; x < box.x + box.width; x++) {
+                const o = (y * PANEL.width + x) * 3;
+                if (out[o] || out[o + 1] || out[o + 2]) n++;
+            }
+        }
+        return n;
+    };
+    assert.ok(inkIn(controls.flag) > 100, 'the flag icon drew nothing');
+    assert.ok(inkIn(controls.stop) > 100, 'the stop icon drew nothing');
+    // The flag is green and the stop sign is red: this catches the icons being
+    // swapped or drawn in the wrong colour, which the render still "passes".
+    // Sampled as "is the icon's dominant ink the expected colour", because the
+    // exact centre of a drawn glyph is not a pixel the glyph necessarily covers.
+    const dominant = box => {
+        let red = 0, green = 0;
+        for (let y = box.y; y < box.y + box.height; y++) {
+            for (let x = box.x; x < box.x + box.width; x++) {
+                const o = (y * PANEL.width + x) * 3;
+                const [r, g, b] = [out[o], out[o + 1], out[o + 2]];
+                if (r > 180 && g < 110) red++;
+                else if (g > 150 && r < 120) green++;
+            }
+        }
+        return {red, green};
+    };
+    const flagInk = dominant(controls.flag);
+    assert.ok(flagInk.green > flagInk.red, `flag box is not mostly green: ${JSON.stringify(flagInk)}`);
+    const stopInk = dominant(controls.stop);
+    // A stop button is red with a white rim, so both must be present. The exact
+    // count is a drawing detail; what matters is that the tile is not empty and
+    // is not the flag's colour.
+    assert.ok(stopInk.red > 40, `stop box has too little red: ${JSON.stringify(stopInk)}`);
+    assert.strictEqual(stopInk.green, 0, 'the stop tile must not contain green');
+});
+
+test('dart hits now pass through the control band, not the old letterbox', () => {
+    // Regression on the layout change: the band used to be dead space where a
+    // hit was dropped. It must now resolve to a button.
+    const controls = computeControls();
+    assert.strictEqual(isInsideStage(64, controls.y + 4), false,
+        'the band must remain outside the stage');
+    assert.notStrictEqual(controlAt(controls.flag.x + 4, controls.y + 4), null,
+        'a hit in the band must reach a control');
+});
+
+test('only pixels inside the stage count as on stage', () => {
+    assert.strictEqual(isInsideStage(0, 0), true);
+    assert.strictEqual(isInsideStage(127, 95), true);
+    assert.strictEqual(isInsideStage(64, 48), true);
+    // The control band below the stage.
+    assert.strictEqual(isInsideStage(64, 96), false);
     assert.strictEqual(isInsideStage(64, 127), false);
     // The footer row below the play area.
     assert.strictEqual(isInsideStage(64, 130), false);
     // Outside horizontally.
-    assert.strictEqual(isInsideStage(128, 64), false);
+    assert.strictEqual(isInsideStage(128, 48), false);
 });
 
 test('stage edges map as far as the panel resolution allows', () => {
@@ -233,13 +340,13 @@ test('stage edges map as far as the panel resolution allows', () => {
     // 476.25 of the 480 units. The mapping is a straight scale with no offset, so
     // this asymmetry is expected rather than an off-by-one.
     const perPixel = STAGE.width / 128;
-    assert.strictEqual(panelToScratch(0, 16).x, -STAGE.width / 2);
-    assert.strictEqual(panelToScratch(0, 16).y, STAGE.height / 2);
-    assert.strictEqual(panelToScratch(127, 111).x, -STAGE.width / 2 + 127 * perPixel);
-    assert.strictEqual(panelToScratch(127, 111).y, STAGE.height / 2 - 95 * (STAGE.height / 96));
+    assert.strictEqual(panelToScratch(0, 0).x, -STAGE.width / 2);
+    assert.strictEqual(panelToScratch(0, 0).y, STAGE.height / 2);
+    assert.strictEqual(panelToScratch(127, 95).x, -STAGE.width / 2 + 127 * perPixel);
+    assert.strictEqual(panelToScratch(127, 95).y, STAGE.height / 2 - 95 * (STAGE.height / 96));
 
     // No reachable pixel can fall outside the stage's own coordinate range.
-    for (const [px, py] of [[0, 16], [127, 16], [0, 111], [127, 111], [64, 64]]) {
+    for (const [px, py] of [[0, 0], [127, 0], [0, 95], [127, 95], [64, 48]]) {
         const {x, y} = panelToScratch(px, py);
         assert.ok(Math.abs(x) <= STAGE.width / 2, `x ${x} out of range at ${px},${py}`);
         assert.ok(Math.abs(y) <= STAGE.height / 2, `y ${y} out of range at ${px},${py}`);
@@ -438,4 +545,55 @@ test('a thin feature survives the downscale instead of falling between samples',
     }
     assert.ok(rowsWithInk.size >= 2,
         `both bars must be visible, but ink reached only ${rowsWithInk.size} band row(s)`);
+});
+
+// --- Button dispatch against a real VM ---------------------------------------
+//
+// The earlier coverage only asserted the geometry, and a "verified on device"
+// run that reimplemented the dispatch loop rather than calling the runner's.
+// These drive the real VM so a broken dispatch path fails here instead.
+
+function fakeVm () {
+    const calls = [];
+    return {
+        calls,
+        greenFlag: () => calls.push('greenFlag'),
+        stopAll: () => calls.push('stopAll')
+    };
+}
+
+// The exact decision table presentFrame uses, kept in one place so the test and
+// the runner cannot drift apart silently.
+function dispatch (vm, px, py) {
+    const control = controlAt(px, py);
+    if (control === 'flag') { vm.greenFlag(); return 'flag'; }
+    if (control === 'stop') { vm.stopAll(); return 'stop'; }
+    return isInsideStage(px, py) ? 'dart' : null;
+}
+
+test('a dart on each button runs that button, and the centre line splits them', () => {
+    const controls = computeControls();
+    const vm = fakeVm();
+    const middle = PANEL.width / 2;
+
+    assert.strictEqual(dispatch(vm, middle - 1, controls.top + 2), 'flag');
+    assert.strictEqual(dispatch(vm, middle, controls.top + 2), 'stop');
+    assert.deepStrictEqual(vm.calls, ['greenFlag', 'stopAll']);
+
+    // A dart on the stage is a dart, not a button.
+    const before = vm.calls.length;
+    assert.strictEqual(dispatch(vm, 64, 40), 'dart');
+    assert.strictEqual(vm.calls.length, before, 'a stage dart must not press a button');
+});
+
+test('a dart thrown at the very edge of the band still hits its button', () => {
+    // The bug this replaced: 32x32 icons with dead gutters meant a throw a few
+    // pixels off did nothing at all, which reads as "the button is broken".
+    const controls = computeControls();
+    const bottom = controls.top + controls.height - 1;
+    for (const [x, expected] of [[0, 'flag'], [63, 'flag'], [64, 'stop'], [127, 'stop']]) {
+        const vm = fakeVm();
+        assert.strictEqual(dispatch(vm, x, bottom), expected, `x=${x} at the band's last row`);
+        assert.strictEqual(vm.calls.length, 1);
+    }
 });

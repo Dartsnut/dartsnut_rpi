@@ -16,9 +16,10 @@
 //
 // Dart delivery mirrors pydartsnut's InputHandler: a slot contributes one hit on
 // the absent -> present transition, and re-arms only after the slot has been
-// absent for IDLE_UNBLOCK_SECONDS. Hits whose device pixel falls outside the
-// letterboxed 128x96 stage are dropped entirely (they are not clamped to the
-// nearest edge, and they do not fire the dart broadcast).
+// absent for IDLE_UNBLOCK_SECONDS. A hit on one of the two chrome buttons below
+// the stage runs that button; any other hit outside the 128x96 stage is dropped
+// entirely (not clamped to the nearest edge, and it does not fire the dart
+// broadcast).
 const fs = require('fs');
 const path = require('path');
 const createGL = require('gl');
@@ -29,6 +30,8 @@ const {
     STAGE,
     computeGeometry,
     isInsideStage,
+    controlAt,
+    drawControls,
     panelToScratch,
     blitStageIntoPanel
 } = require('./panel_geometry');
@@ -220,38 +223,6 @@ function openShm ({displayName = 'game_shm', inputName = 'pdoshm'} = {}) {
     };
 }
 
-// Kept for the 480x360 path and for callers that want a filtered downscale.
-function createLetterboxer () {
-    const {createCanvas} = require('canvas');
-    const geometry = computeGeometry();
-    const panel = createCanvas(PANEL.width, PANEL.height);
-    const panelCtx = panel.getContext('2d');
-    const stage = createCanvas(STAGE.width, STAGE.height);
-    const stageCtx = stage.getContext('2d');
-    const image = stageCtx.createImageData(STAGE.width, STAGE.height);
-
-    return function letterboxIntoPanel (stagePixels, out) {
-        panelCtx.fillStyle = '#000';
-        panelCtx.fillRect(0, 0, PANEL.width, PANEL.height);
-        for (let y = 0; y < STAGE.height; y++) {
-            const src = (STAGE.height - 1 - y) * STAGE.width * 4;
-            const dst = y * STAGE.width * 4;
-            image.data.set(stagePixels.subarray(src, src + STAGE.width * 4), dst);
-        }
-        stageCtx.putImageData(image, 0, 0);
-        panelCtx.drawImage(stage, 0, 0, STAGE.width, STAGE.height,
-            geometry.ox, geometry.oy, geometry.width, geometry.height);
-
-        // getImageData returns RGBA, whereas toBuffer('raw') would return BGRA.
-        const pixels = panelCtx.getImageData(0, 0, PANEL.width, PANEL.height).data;
-        for (let i = 0, j = 0; i < out.length; i += 3, j += 4) {
-            out[i] = pixels[j];
-            out[i + 1] = pixels[j + 1];
-            out[i + 2] = pixels[j + 2];
-        }
-    };
-}
-
 async function main () {
     const args = parseArgs(process.argv);
     if (!args.project) {
@@ -306,19 +277,31 @@ async function main () {
         // that a faster poll would have caught.
         input.handleButtonMask(device.readButtonMask());
         for (const hit of device.readNewDartHits()) {
-            // Off-stage hits (the 16-row letterbox bands) are dropped, not
-            // clamped: see Q16. The panel play area is 128x128 but the 4:3
-            // stage only fills 128x96 of it.
+            // A dart on one of the two chrome buttons below the stage does what
+            // the same button does in the editor: green flag restarts the
+            // project, stop halts every script. Checked first, because the band
+            // used to be letterbox and a hit there was simply dropped.
+            const control = controlAt(hit.px, hit.py);
+            if (control === 'flag') {
+                vm.greenFlag();
+                continue;
+            }
+            if (control === 'stop') {
+                vm.stopAll();
+                continue;
+            }
+            // Anything else outside the stage is dropped, not clamped: the play
+            // area is 128x128 but the 4:3 stage only fills the top 128x96.
             if (!isInsideStage(hit.px, hit.py)) continue;
             input.handleDart(hit);
         }
         gl.readPixels(0, 0, stageWidth, stageHeight, gl.RGBA, gl.UNSIGNED_BYTE, stagePixels);
-        // The letterbox bands are never written below (the blit only covers the
-        // 128x96 stage rect), but the segment outlives this process, so the
-        // bands are cleared each frame rather than once: a stale frame from a
-        // previous project must not survive in the rows this project ignores.
+        // The control band outlives this process, so it is painted every frame
+        // rather than once: a stale frame from a previous project must not
+        // survive below the stage.
         panelBytes.fill(0);
         blitStageIntoPanel(stagePixels, stageWidth, stageHeight, panelBytes);
+        drawControls(panelBytes);
         // shm[0] == 2 means the consumer is mid-read; skip this write rather
         // than tearing the frame it is reading.
         if (device.display.byteAt(0) !== 2) {
@@ -362,7 +345,6 @@ module.exports = {
     blitStageIntoPanel,
     bootVm,
     createInputBridge,
-    createLetterboxer,
     parseArgs,
     findProject,
     BUTTON_BITS,
