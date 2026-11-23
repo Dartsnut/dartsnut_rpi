@@ -48,12 +48,25 @@ game cannot introduce Python code onto the device.
 ## The display
 
 The play area is 128×128, but the Scratch stage is 480×360 (4:3), so the stage is
-letterboxed to **128×96** with 16 black rows above and below. Design for the
-stage, not the play area.
+scaled to **128×96** and sits at the **top** of the play area. The leftover 32
+rows below it hold the green flag and the stop sign.
 
-Dart hits that land in those black bands are **dropped**. They are not clamped to
-the nearest edge and they do not fire the dart event, so a throw that visibly
-missed the stage cannot score.
+**Controls.** A dart hitting either button does what the same button does in the
+editor: the flag stops everything and restarts the project (green-flag scripts
+fire), and the stop sign halts every script in every target.
+
+Each button owns **half the band**, edge to edge — the flag the left half, the
+stop sign the right. The targets were originally two 32×32 tiles with a 16 px
+gutter between them, which on a 128 px panel meant a dart a few pixels off hit
+nothing at all and the button looked broken. The drawn glyph is 18×18, smaller
+than its cell, so the artwork stays tidy while the whole half-band is live.
+
+Any dart below the stage therefore presses a button; there are no dead pixels in
+the band. A dart on the stage is a dart, not a button.
+
+Dart hits outside the play area entirely are **dropped**: not clamped to the
+nearest edge, and they do not fire the dart event, so a throw that visibly
+missed cannot score.
 
 ## Reacting to darts
 
@@ -205,9 +218,21 @@ ships (trixie: 20.19, ABI 115). `jsdom` is the sensitive one — version 30
 requires Node 22 and pulls an `undici` that calls `zlib.createZstdDecompress` at
 require time, which does not exist on 20. It is pinned to 29, whose range starts
 at `^20.19.0`. A development machine on Node 24 accepts 30 happily, so this
-cannot be caught locally. `ensure_installed` now refuses to write its stamp
-unless `jsdom` actually loads, which turns this class of mistake into a retried
-install instead of a game that dies on launch.
+cannot be caught locally. `ensure_installed` refuses to write its stamp unless
+every module in `REQUIRED_MODULES` actually loads, which turns this class of
+mistake into a retried install instead of a game that dies on launch. `gl` is in
+that list for the same reason: its native binding is produced by a prebuild
+download or `node-gyp`, and when that step leaves nothing behind the package is
+present but the binding is not. Requiring `gl` does **not** need an X display
+(only creating a context does), so the check is safe to run during provisioning.
+
+**Install window.** `npm ci` deletes `node_modules` and rebuilds it, so the
+runtime is unusable for however long that takes (~35 s on a Pi). The stamp is
+therefore removed *before* the install starts, not merely on failure. Without
+that, a game launched in the window passed the readiness check and the runner
+died with `Could not locate the bindings file`. The launch gate then refuses the
+game and shows **Preparing game…**, which is the correct answer: the runtime
+really is not ready.
 
 **X display.** The WebGL binding (`gl`) resolves through GLX on Linux, so
 creating a context needs an X display even on a headless panel.
