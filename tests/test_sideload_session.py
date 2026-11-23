@@ -256,3 +256,90 @@ def test_update_params_keeps_staged_files_and_active_session(tmp_path, monkeypat
     manager.stop("session-1")
     assert callbacks == ["suspend", "restore"]
     assert not factory.items
+
+
+def test_start_replacing_an_active_session_keeps_its_payload(tmp_path, monkeypatch):
+    """Restarting a session must not require re-uploading the program.
+
+    _start_locked stops the previous session before checking the venv. Teardown
+    used to delete apps/.sideload/<sid>/ along with the runtime state, so the
+    start that followed validated a directory it had just removed and failed with
+    "failed to prepare app environment" -- which is what happened on hardware
+    every time a running session was replaced.
+    """
+    manager, first_process, _factory, _callbacks = _manager(tmp_path, monkeypatch)
+
+    # Each launch needs a live process: the shared helper hands every popen the
+    # same already-exited fake, which would make the replacement session look
+    # dead the moment it starts.
+    fresh = FakeProcess()
+    fresh.pid = 4243
+    manager._popen = lambda *_a, **_k: fresh
+    monkeypatch.setattr(
+        "runtime.sideload_session.terminate_process_group",
+        lambda pid: first_process.exit() if pid == first_process.pid else None,
+    )
+
+    app = tmp_path / "apps" / ".sideload" / "session-1" / "demo"
+    assert (app / "main.py").is_file()
+
+    # Start again under the same session id, exactly as a client restart does.
+    result = manager.start(session_id="session-1", app_id="demo", size=[64, 32])
+
+    assert result["message"] == "Success"
+    assert (app / "main.py").is_file(), "payload survived the replacement start"
+    assert manager.is_active() is True
+
+    manager.stop("session-1")
+    # A finished session does not leave its staged program behind.
+    assert not app.exists()
+
+
+def test_start_after_a_plain_stop_requires_a_new_upload(tmp_path, monkeypatch):
+    """stop() is a session end, not a pause: the payload goes with it."""
+    manager, _process, _factory, _callbacks = _manager(tmp_path, monkeypatch)
+    app = tmp_path / "apps" / ".sideload" / "session-1" / "demo"
+    manager.stop("session-1")
+
+    assert not app.exists()
+    try:
+        manager.start(session_id="session-1", app_id="demo", size=[64, 32])
+    except SideloadError as exc:
+        assert "upload" in str(exc) or "not found" in str(exc)
+    else:
+        raise AssertionError("start accepted a session whose payload was removed")
+
+
+def test_replacement_start_survives_the_old_process_exit_observer(tmp_path, monkeypatch):
+    """The old session's exit watcher must not delete the replacement's payload.
+
+    Terminating the previous process wakes its _watch_process thread, which calls
+    _finish() with no keep_payload flag. On hardware that thread removed the staged
+    files after the replacement start had already validated them, so the game died
+    with "Could not open the default X display" -- its directory was gone. The
+    session is flagged before the kill so the observer preserves the files.
+    """
+    manager, first, _factory, _callbacks = _manager(tmp_path, monkeypatch)
+
+    fresh = FakeProcess()
+    fresh.pid = 4243
+    manager._popen = lambda *_a, **_k: fresh
+    monkeypatch.setattr(
+        "runtime.sideload_session.terminate_process_group",
+        lambda pid: first.exit() if pid == first.pid else None,
+    )
+
+    app = tmp_path / "apps" / ".sideload" / "session-1" / "demo"
+
+    # Simulate the observer winning the race: run _finish on the old session the
+    # way _watch_process would, after the flag has been set.
+    previous = manager._active
+    previous.keep_payload = True
+    manager._finish(previous, reason="process_exited", exit_code=-9)
+
+    assert app.is_dir(), "observer deleted the payload the replacement needs"
+
+    result = manager.start(session_id="session-1", app_id="demo", size=[64, 32])
+    assert result["message"] == "Success"
+    assert (app / "main.py").is_file()
+    manager.stop("session-1")
