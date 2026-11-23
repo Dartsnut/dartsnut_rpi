@@ -23,6 +23,15 @@
 //    *mapped* pair [0, 0] as invalid too (_is_invalid_dart). We reproduce that
 //    behaviour exactly so Scratch games see the same dart semantics as Python
 //    games rather than a subtly better set.
+//
+// 3. On this hardware every dart from one physical field reports the SAME slot
+//    index, and a dart left in the board keeps that slot reading present. Hit
+//    detection therefore keys on the mapped *coordinate*, not on the slot's
+//    absent -> present edge; see DartReader. Keying on the edge registered one
+//    throw out of three. This is a deliberate difference from pydartsnut's
+//    default (MIN_ACTIVE_DURATION = 0, which is also edge-based), because the
+//    measured hardware behaviour makes the edge unusable; pydartsnut has the
+//    same coordinate-based path available via MIN_ACTIVE_DURATION > 0.
 const fs = require('fs');
 const os = require('os');
 
@@ -103,31 +112,55 @@ function decodeDartSlot (raw, index) {
     return {present: true, px, py};
 }
 
-// Emits one hit per slot that transitions absent -> present, and blocks the slot
-// until it has been absent for IDLE_UNBLOCK_SECONDS. Change detection is on the
-// slot, not on the coordinates, so a dart re-registering in a new place without
-// first reading absent is not reported twice.
+// Emits one hit when a slot first reads present, and again whenever that slot's
+// mapped position MOVES to a different place.
+//
+// Keying on the absent -> present transition alone loses most throws on real
+// hardware. Measured on a device: every dart from one field reports the same
+// sensor index, and a dart left in the board keeps that field reading present
+// (it never returns to "absent"), so a slot that already fired stays suppressed
+// and the next dart thrown into the same field is silently dropped. Three darts
+// thrown two seconds apart registered as one hit.
+//
+// Coordinate change is therefore the signal, which also matches what
+// pydartsnut's InputHandler does for its own MIN_ACTIVE_DURATION guard: it tracks
+// active *coordinates*, not slots.
+//
+// Two things keep a resting dart from firing continuously:
+//
+//   * DART_MOVE_THRESHOLD_PX: a coordinate must move at least this far, in
+//     device pixels, to count. A dart in the board jitters by a pixel or two
+//     under sensor noise; without this the reader would fire every frame.
+//   * The idle re-arm: after IDLE_UNBLOCK_SECONDS of a slot being absent, the
+//     remembered position is dropped, so the same field can be hit again from
+//     scratch.
+const DART_MOVE_THRESHOLD_PX = 4;
+
 class DartReader {
-    constructor (shm, {idleUnblockSeconds = IDLE_UNBLOCK_SECONDS} = {}) {
+    constructor (shm, {
+        idleUnblockSeconds = IDLE_UNBLOCK_SECONDS,
+        moveThresholdPx = DART_MOVE_THRESHOLD_PX
+    } = {}) {
         this.shm = shm;
         this.idleUnblockMs = idleUnblockSeconds * 1000;
+        this.moveThresholdPx = moveThresholdPx;
         this.absentSince = new Array(DART_COUNT).fill(0);
-        this.blocked = new Array(DART_COUNT).fill(false);
+        // Last position reported for each slot, or null when nothing is
+        // remembered (never seen, or re-armed after going absent).
+        this.lastHit = new Array(DART_COUNT).fill(null);
     }
 
-    // Clears the block on any slot that has been continuously absent for the
-    // idle window. This runs before the presence test, not inside the absent
-    // branch: a dart thrown while the previous one is still blocked may never
-    // produce a frame where the slot reads absent, and a check that only ran on
-    // absent frames would leave that slot blocked forever.
+    // Drops the remembered position for a slot that has been absent long enough,
+    // so the next dart in that field reports even if it lands where the previous
+    // one did.
     _rearm (index, present, now) {
         if (present) {
             this.absentSince[index] = 0;
             return;
         }
         if (!this.absentSince[index]) this.absentSince[index] = now;
-        if (this.blocked[index] && now - this.absentSince[index] >= this.idleUnblockMs) {
-            this.blocked[index] = false;
+        if (this.lastHit[index] !== null && now - this.absentSince[index] >= this.idleUnblockMs) {
+            this.lastHit[index] = null;
         }
     }
 
@@ -138,8 +171,16 @@ class DartReader {
             const slot = decodeDartSlot(raw, i);
             this._rearm(i, slot.present, now);
             if (!slot.present) continue;
-            if (this.blocked[i]) continue;
-            this.blocked[i] = true;
+
+            const previous = this.lastHit[i];
+            if (previous !== null) {
+                const dx = Math.abs(slot.px - previous.px);
+                const dy = Math.abs(slot.py - previous.py);
+                // Euclidean, not per-axis: a 3 px drift on both axes is ~4.2 px
+                // of real movement and should count as a different dart.
+                if (Math.sqrt(dx * dx + dy * dy) < this.moveThresholdPx) continue;
+            }
+            this.lastHit[i] = {px: slot.px, py: slot.py};
             hits.push({index: i, px: slot.px, py: slot.py});
         }
         return hits;
@@ -151,6 +192,7 @@ module.exports = {
     DartReader,
     DART_COUNT,
     DART_ABSENT,
+    DART_MOVE_THRESHOLD_PX,
     IDLE_UNBLOCK_SECONDS,
     HW_MIN,
     HW_MAX,
