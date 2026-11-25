@@ -52,6 +52,9 @@ A file system error occurred
 ### 1008 - FILE_EXTRACTION_ERROR
 A file system error occurred
 
+### 1009 - APP_ENV_SETUP_FAILED
+Unable to set up the app environment
+
 ---
 
 ## 2xxx: Network Errors

@@ -24,11 +24,18 @@ from core.app_env import (
     app_venv_setup_failed,
     ensure_app_venv,
     install_app_tarball,
+    reset_app_environment_async,
 )
 from core.app_metadata import read_app_metadata, resolve_app_metadata, write_app_metadata
 from core.retry import retry_with_backoff
 from runtime.api_token_store import build_api_headers
 from runtime.game_secret_store import get_pico8_key
+from runtime.snackbar_display import (
+    FAILED_TO_RESET_ENVIRONMENT_MESSAGE,
+    SETTING_UP_ENVIRONMENT_MESSAGE,
+    dismiss_snackbar,
+    show_snackbar,
+)
 from pico8_sync import sync_pico8_favourites
 import assets
 from PIL import Image
@@ -640,7 +647,37 @@ def launch_pending_pico8_process(game: dict | None) -> None:
         game["start_error"] = str(e)
 
 
-def start_game_process(gameid: str) -> dict:
+def _start_game_environment_reset(ctx, game_id: str) -> bool:
+    """Reset a game environment in the background, then relaunch the game."""
+    token: list = [None]
+
+    def on_start() -> None:
+        token[0] = show_snackbar(SETTING_UP_ENVIRONMENT_MESSAGE, persistent=True)
+        _set_status_safely(ctx, game_id, "downloading")
+
+    def on_done(success: bool) -> None:
+        dismiss_snackbar(token[0])
+        if success:
+            ctx.start_game = True
+            ctx.game_id = game_id
+        else:
+            show_snackbar(FAILED_TO_RESET_ENVIRONMENT_MESSAGE, error=True)
+            _set_status_safely(ctx, game_id, "error")
+
+    return reset_app_environment_async(game_id, on_start=on_start, on_done=on_done)
+
+
+def _set_status_safely(ctx, game_id: str, status: str) -> None:
+    setter = getattr(ctx, "set_game_status", None)
+    if not callable(setter):
+        return
+    try:
+        setter(game_id, status)
+    except Exception as e:
+        _log.warning("Error updating game status to %s for %s: %s", status, game_id, e)
+
+
+def start_game_process(gameid: str, ctx=None) -> dict:
     """Start game process and return its process/shared-memory runtime state."""
     game_path = os.path.join(os.getcwd(), "apps", gameid)
     if not os.path.isdir(game_path):
@@ -652,8 +689,14 @@ def start_game_process(gameid: str) -> dict:
         _log.error("Refusing to start %s: missing or invalid game sidecar", gameid)
         return None
     if not app_venv_ready(gameid):
-        _log.error("Refusing to start game %s: virtualenv is not ready", gameid)
-        return None
+        # Reset the environment instead of refusing: a stale stamp or a missing
+        # interpreter is recoverable with uv sync, and the caller relaunches.
+        _log.warning(
+            "Game %s environment is not ready; resetting it before launch", gameid
+        )
+        if ctx is not None and not _start_game_environment_reset(ctx, gameid):
+            _log.info("Game %s environment reset already in flight", gameid)
+        return {"game_id": gameid, "reset_pending": True}
     shm_name = "game_shm"
     shm_size = 128 * 160 * 3 + 1
     try:

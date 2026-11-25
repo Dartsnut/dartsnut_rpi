@@ -142,6 +142,24 @@ Individual error codes are still maintained for programmatic error handling and 
 
 ---
 
+### 1009 - APP_ENV_SETUP_FAILED
+**Description:** Unable to reset an app's Python environment.
+
+**Common Causes:**
+- `uv sync` failed for the app's `pyproject.toml`
+- Unreadable or conflicting dependency cache
+- Filesystem corruption on the app directory
+
+**Example Scenarios:**
+- Launching a game whose environment no longer matches its sidecar version
+- A widget whose virtual environment is missing its interpreter
+
+The device logs the app id and the `uv` stderr and shows
+`FAILED TO RESET ENVIRONMENT` on the display. The environment is reset at most
+once per launch, and widgets at most three times per boot.
+
+---
+
 ## 2xxx: Network Errors
 
 ### 2001 - NETWORK_ERROR
