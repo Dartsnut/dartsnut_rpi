@@ -15,6 +15,7 @@ from pathlib import Path, PurePosixPath
 
 from core.helpers import app_dir, uv_bin
 from core.app_metadata import resolve_app_metadata
+from core.scratch_payload import ScratchPayloadError, prepare_payload
 from core.retry import retry_with_backoff, FAST_BACKOFF_SECONDS
 from update_repair import mark_update_repair_pending, request_forcefsck
 
@@ -438,6 +439,15 @@ def install_app_tarball(tar_path: str, app_id: str) -> str:
             prepared_dir,
             ignore=shutil.ignore_patterns("._*", "__MACOSX"),
         )
+
+        # A Scratch payload is validated and given firmware-owned launch
+        # scaffolding here, while it is still staged, so a rejected project
+        # never reaches apps/ and never replaces a working install. A payload
+        # with no .sb3 is a Python game and passes through untouched.
+        try:
+            prepare_payload(prepared_dir)
+        except ScratchPayloadError as e:
+            raise ValueError(f"Invalid Scratch payload for {app_id!r}: {e}") from e
 
         backup_dir = None
         if os.path.exists(target_dir):
