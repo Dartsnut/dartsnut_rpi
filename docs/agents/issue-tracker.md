@@ -37,8 +37,10 @@ When set to `yes`, PRs run through the same labels and states as issues, using t
 `tea` equivalents:
 
 - **Read a PR**: `tea pulls <index> -l work` for the body and metadata;
-  `tea comments list <index> -l work` for the thread. The diff is available through
-  `tea pulls <index> --fields index,title,diff -l work`.
+  `tea comments list <index> -l work` for the thread.
+- **Read a PR's diff**: `tea api /repos/daniel/dartsnut_rpi/pulls/<index>.diff -l work`.
+  `--fields diff` works only on `tea pulls list` and yields a browser URL, not the
+  diff text; the single-PR read ignores `--fields` entirely.
 - **List PRs for triage**: `tea pulls list --output json --state open -l work`, then
   filter on author in the returned JSON.
 - **Comment / label / close**: `tea comments <index>`, `tea pulls edit <index>
@@ -75,6 +77,11 @@ its children.
 - **Frontier query**: list the map's open children (`tea issues list --state open
   --output json -l work`, scoped to the task list's indices), drop any with an open
   blocker or an assignee; first in map order wins.
-- **Claim**: `tea issues edit <n> --add-assignees @me`, the session's first write.
-- **Resolve**: `tea comments <n> --description-file -`, then `tea issues close <n>`,
+- **Claim**: `tea issues edit <n> --set-assignees howlingpan -l work`, the session's
+  first write. Use the explicit login: `@me` is not resolved (`--set-assignees @me`
+  sends a literal `"@me"` and 500s) and `--add-assignees` / `--remove-assignees`
+  hit a 404 on this server. `--set-assignees ""` does not clear either — unassign
+  with `tea api -X PATCH -d '{"assignees":[]}' -l work /repos/daniel/dartsnut_rpi/issues/<n>`.
+- **Resolve**: `tea comments add <n> -l work < body.md` (stdin; `--description-file`
+  does not exist on `comments`), then `tea issues close <n>`,
   then append a context pointer (gist + link) to the map's Decisions-so-far.
