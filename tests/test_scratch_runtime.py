@@ -304,6 +304,35 @@ def test_a_second_launch_does_not_start_a_second_install(
     assert len(installs) == 1
 
 
+def test_a_transient_failure_is_retried_before_reporting(
+    runtime_dir: Path, bundled_sources: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A device that is briefly offline must recover without a second tap."""
+    import time
+
+    calls: list[int] = []
+    results: list[bool] = []
+
+    def _fails_once(directory: str) -> None:
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("offline")
+        os.makedirs(os.path.join(directory, "node_modules"), exist_ok=True)
+
+    monkeypatch.setattr(scratch_runtime, "_run_npm_install", _fails_once)
+    monkeypatch.setattr(scratch_runtime, "RETRY_BACKOFF_SECONDS", (0.01, 0.01))
+
+    assert scratch_runtime.start_install_async(on_done=results.append) is True
+    for _ in range(200):
+        if results:
+            break
+        time.sleep(0.02)
+
+    assert len(calls) == 2, "the second attempt must happen without a new launch"
+    assert results == [True]
+    assert scratch_runtime.is_installed() is True
+
+
 def test_a_failed_launch_install_reports_failure_and_allows_a_retry(
     runtime_dir: Path, bundled_sources: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -311,14 +340,15 @@ def test_a_failed_launch_install_reports_failure_and_allows_a_retry(
 
     results: list[bool] = []
     monkeypatch.setattr(scratch_runtime, "_run_npm_install", _fake_install(succeeds=False))
+    monkeypatch.setattr(scratch_runtime, "RETRY_BACKOFF_SECONDS", (0.01,))
 
     assert scratch_runtime.start_install_async(on_done=results.append) is True
-    for _ in range(100):
+    for _ in range(200):
         if results:
             break
-        time.sleep(0.05)
+        time.sleep(0.02)
 
-    assert results == [False]
+    assert results == [False], "retries exhausted means one failure report"
     assert scratch_runtime.is_installed() is False
     # The next launch must be able to try again.
     assert scratch_runtime.start_install_async() is True

@@ -161,6 +161,24 @@ def test_a_failed_setup_says_so_and_does_not_relaunch(
     assert ctx.start_game is False, "a failed setup must not re-arm the launch"
 
 
+def test_a_finished_setup_does_not_hijack_a_game_started_meanwhile(
+    apps_root: Path, snackbars, installs, ctx, no_process_spawn, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The install takes ~35 s; the user may start another game in that window."""
+    _install_app(apps_root, "sb3game", scratch=True)
+    monkeypatch.setattr(gl.scratch_runtime, "is_installed", lambda: False)
+
+    gl.start_game_process("sb3game", ctx)
+    # Meanwhile the user launched a plain Python game.
+    ctx.game = {"game_id": "chess", "process": None}
+
+    installs[0]["on_done"](True)
+
+    assert ctx.start_game is False, "must not tear down the running game"
+    assert ctx.game == {"game_id": "chess", "process": None}
+
+
+
 def test_a_scratch_game_starts_when_the_runtime_is_current(
     apps_root: Path, snackbars, installs, ctx, no_process_spawn, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -160,6 +160,30 @@ once per launch, and widgets at most three times per boot.
 
 ---
 
+### 1010 - GAME_ENGINE_SETUP_FAILED
+
+**Description:** Unable to install the shared runtime a Scratch (`.sb3`) game
+needs.
+
+**Common Causes:**
+- The device is offline or cannot reach the npm registry
+- `npm ci` failed against the pinned `package-lock.json`
+- The arm64 prebuild for `gl`/`canvas` could not be downloaded and the
+  compiler fallback (`build-essential`) is missing
+- Insufficient disk space (~650 MB peak during an install)
+
+**Example Scenarios:**
+- Launching a Scratch game on a device that has never had network
+- A firmware update that changed the runner sources on a device whose network
+  dropped before the rebuild finished
+
+The device logs the `npm` stderr and shows `FAILED TO SETUP SCRATCH` on the
+display. The install is retried on a backoff (5s, 15s, 30s, 60s, 120s) before
+the failure is reported, and the next launch starts a fresh cycle. A device with
+no Node at all cannot recover and shows `GAME UNAVAILABLE` instead.
+
+---
+
 ## 2xxx: Network Errors
 
 ### 2001 - NETWORK_ERROR

@@ -23,10 +23,19 @@ The runtime is now installed by the launch that needs it:
 - The panel shows `SETTING UP SCRATCH` (persistent snackbar); the picker keeps
   its loading frame. On success the worker sets `ctx.start_game`/`ctx.game_id`
   and the display loop relaunches, which is the same relaunch contract
-  `reset_app_environment_async` uses. On failure the panel shows
-  `FAILED TO SETUP SCRATCH` and the next launch retries.
+  `reset_app_environment_async` uses.
+- The relaunch is skipped when something else is already running. The install
+  takes ~35 s, and the user is free to abandon the picker and start another game
+  in that window; re-arming unconditionally would tear that game down mid-play.
+- On failure the worker retries on a backoff (5s, 15s, 30s, 60s, 120s) and only
+  then shows `FAILED TO SETUP SCRATCH`. The usual cause is a device that is
+  briefly offline, and one shot followed by a blind re-tap is worse than a
+  bounded retry. The retries are scoped to a launch the user actually asked for,
+  so a device that never touches a Scratch game still pays nothing.
 - A second launch during an install joins the running one instead of stacking a
-  second `npm ci`; `_install_inflight` guarantees there is never more than one.
+  second `npm ci`; `_install_inflight` guarantees there is never more than one
+  in-process, and an `fcntl` lock file covers the cross-process case created by
+  `update.sh` restarting the service mid-install.
 - A device with no Node at all gets `GAME UNAVAILABLE` and no install is
   started, because no amount of retrying fixes a missing binary.
 - A sideloaded `.sb3` (a websocket RPC with no display and no relaunch path)
@@ -45,9 +54,11 @@ longer, less recoverable first-launch window); warm the runtime when a Scratch
 game is downloaded rather than launched (reintroduces fleet-wide cost on the
 sync path for a device that never taps a Scratch game).
 
-**Accepted risks:** a device that is offline the first time someone launches a
-Scratch game shows `FAILED TO SETUP SCRATCH` where boot provisioning would have
-succeeded in the background once the network came back. There is no background
-retry any more: the user's next launch is the retry. The runtime also stays
-missing until someone launches a Scratch game, so the first launch after a
-firmware that changes the runner is always slow.
+**Accepted risks:** a device that stays offline for longer than the retry window
+(five attempts, ~4 minutes) still ends at `FAILED TO SETUP SCRATCH`, and its
+next launch starts a fresh cycle. The runtime stays missing until someone
+launches a Scratch game, so the first launch after a firmware that changes the
+runner always pays the rebuild. `update.sh` can kill an in-flight install by
+restarting the service; the stamp is removed first, so the next launch reinstalls
+rather than running a half-built tree.
+

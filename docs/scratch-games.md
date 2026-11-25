@@ -157,13 +157,18 @@ input segment is missing.
 
 The shared runtime is installed the first time someone launches a Scratch game,
 not at boot: a device that only runs Python games never pays for it. The launch
-shows **Setting up Scratch** and starts once the install ends; if the install
-fails the panel shows **Failed to setup Scratch**, and the next launch retries.
+shows **Setting up Scratch** and starts once the install ends. If the install
+fails it is retried on a backoff (5s, 15s, 30s, 60s, 120s) before the panel
+shows **Failed to setup Scratch**; the next launch starts a fresh cycle.
 
 A device with no Node at all cannot install, so it shows **Game unavailable**
 instead of starting an install that cannot succeed.
 
-Check the service log for the reason:
+If the user starts another game while an install is running, the install still
+completes but no longer launches the Scratch game over it — the runtime is ready
+for the next attempt.
+
+Check the service log for the reason (failures are tagged `1010`):
 
 ```bash
 sudo journalctl -u dartsnut_python.service | grep -i "scratch runtime"

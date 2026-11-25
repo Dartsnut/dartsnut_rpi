@@ -14,6 +14,7 @@ the stamp exists to catch.
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import logging
 import os
@@ -56,14 +57,26 @@ UNSUPPORTED_EXTENSIONS = frozenset({
 
 _abi_cache: tuple[str | None, str | None] = (None, None)  # (node_bin, abi)
 
-# Serializes the check-and-install. A fast systemd restart (or a second caller)
-# would otherwise interleave two npm runs in the same directory, and npm writes
+# Retries after a launch-triggered install fails. Boot provisioning used to
+# retry forever, which is what made every device pay; this only runs after a
+# user asked for a Scratch game, and gives up so a permanently offline device
+# stops burning CPU on a game nobody is waiting for any more.
+RETRY_BACKOFF_SECONDS = (5.0, 15.0, 30.0, 60.0, 120.0)
+
+# Serializes the check-and-install within one process. A second caller would
+# otherwise interleave two npm runs in the same directory, and npm writes
 # node_modules incrementally.
 _install_lock = threading.Lock()
 # Guards _install_inflight only. Separate from _install_lock because that one is
 # held for the whole ~35 s install, and the launch gate must never wait on it.
 _install_guard = threading.Lock()
 _install_inflight = threading.Event()
+# Serializes installs across processes. update.sh restarts this service, and
+# systemd's default KillMode=control-group SIGTERMs a running npm ci along with
+# it; the restarted service would otherwise start a second npm ci in the same
+# directory while the first is still being torn down. Held for the whole install,
+# so it also makes an interrupted install finish or fail before the retry starts.
+INSTALL_LOCK_FILENAME = ".dartsnut_scratch_install.lock"
 
 
 class ScratchPayloadError(ValueError):
@@ -271,7 +284,26 @@ def ensure_installed(*, force: bool = False) -> bool:
         # Another thread or process instance may have finished while we waited.
         if not force and is_installed():
             return True
-        return _install_locked()
+        # Cross-process lock: the systemd restart in update.sh kills a running
+        # npm ci, and the restarted service must not race the one being torn
+        # down. Blocking here is safe -- this never runs on the display thread.
+        try:
+            os.makedirs(runtime_dir(), exist_ok=True)
+            lock_file = open(os.path.join(runtime_dir(), INSTALL_LOCK_FILENAME), "a+")
+        except OSError as e:
+            _log.error("scratch runtime: cannot open install lock: %s", e)
+            return False
+        try:
+            fcntl.flock(lock_file, fcntl.LOCK_EX)
+            # Re-check under the lock: whoever held it may have just finished.
+            if not force and is_installed():
+                return True
+            return _install_locked()
+        finally:
+            try:
+                fcntl.flock(lock_file, fcntl.LOCK_UN)
+            finally:
+                lock_file.close()
 
 
 def _install_locked() -> bool:
@@ -350,7 +382,13 @@ def start_install_async(*, on_start=None, on_done=None) -> bool:
     directly from the display thread: `npm ci` takes ~35 s and `_install_lock`
     would hold it there.
 
-    `on_start()` and `on_done(success)` run on the worker thread.
+    A failed install is retried on RETRY_BACKOFF_SECONDS, because the usual
+    cause is a device that is briefly offline, and the alternative -- one shot,
+    then the user has to tap again blindly -- is worse than a bounded retry.
+    `on_done(False)` is reported only once the retries are exhausted.
+
+    `on_start()` runs once, before the first attempt, and `on_done(success)`
+    once, after the last.
     """
     with _install_guard:
         if _install_inflight.is_set():
@@ -365,9 +403,24 @@ def start_install_async(*, on_start=None, on_done=None) -> bool:
                     on_start()
                 except Exception as e:
                     _log.warning("scratch runtime: on_start error: %s", e)
-            success = ensure_installed()
-        except Exception as e:
-            _log.error("scratch runtime: background install error: %s", e)
+            for delay in RETRY_BACKOFF_SECONDS:
+                try:
+                    success = ensure_installed()
+                except Exception as e:
+                    _log.error("scratch runtime: background install error: %s", e)
+                    success = False
+                if success:
+                    break
+                _log.warning("scratch runtime: install failed; retrying in %.0fs", delay)
+                time.sleep(delay)
+            else:
+                # The loop ran out without success; one final attempt so the last
+                # backoff is not wasted on a device that came back mid-sleep.
+                try:
+                    success = ensure_installed()
+                except Exception as e:
+                    _log.error("scratch runtime: background install error: %s", e)
+                    success = False
         finally:
             _install_inflight.clear()
             if on_done is not None:

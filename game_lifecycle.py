@@ -671,12 +671,19 @@ def _start_game_environment_reset(ctx, game_id: str) -> bool:
 
     def on_done(success: bool) -> None:
         dismiss_snackbar(token[0])
-        if success:
-            ctx.start_game = True
-            ctx.game_id = game_id
-        else:
+        if not success:
             show_snackbar(FAILED_TO_RESET_ENVIRONMENT_MESSAGE, error=True)
             _set_status_safely(ctx, game_id, "error")
+            return
+        # Same guard as the Scratch runtime install: a reset can outlive the
+        # launch that asked for it, and must not tear down a game started since.
+        if getattr(ctx, "game", None) is not None:
+            _log.info(
+                "environment ready; not relaunching %s, another game is running", game_id
+            )
+            return
+        ctx.start_game = True
+        ctx.game_id = game_id
 
     return reset_app_environment_async(game_id, on_start=on_start, on_done=on_done)
 
@@ -705,12 +712,24 @@ def _install_scratch_runtime_for_launch(ctx, game_id: str) -> bool:
 
     def on_done(success: bool) -> None:
         dismiss_snackbar(token[0])
-        if success:
-            ctx.start_game = True
-            ctx.game_id = game_id
-        else:
+        if not success:
+            _log.error(
+                "SCRATCH_SETUP_FAILED 1010: runtime install failed for %s", game_id
+            )
             show_snackbar(SCRATCH_SETUP_FAILED_MESSAGE, error=True)
             _set_status_safely(ctx, game_id, "error")
+            return
+        # The install takes ~35 s and the user is free to start something else
+        # meanwhile. Re-arming then would tear their game down mid-play, so only
+        # relaunch when nothing is running and the picker is still up.
+        running = getattr(ctx, "game", None)
+        if running is not None:
+            _log.info(
+                "scratch runtime ready; not relaunching %s, another game is running", game_id
+            )
+            return
+        ctx.start_game = True
+        ctx.game_id = game_id
 
     return scratch_runtime.start_install_async(on_start=on_start, on_done=on_done)
 
