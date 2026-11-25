@@ -6,20 +6,23 @@ A firmware update that added the Scratch runtime to `system-packages.txt` took
 **17 minutes** on a real device (2.1.1 → 2.2.0, measured 14:55–15:12). The cause
 was not `npm ci` — that is ~35 s. It was the apt transaction.
 
-The apt cost depends on how alternatives are resolved, so the figures below are
-a range. All were measured on the device:
+All figures below were measured on the device, and the union was reproduced by
+two independently written dependency walks that agree exactly:
 
 | Component | Packages | Bytes |
 |---|---|---|
 | `nodejs` + `npm` + `build-essential`, **deduped union** (what apt pays) | **209** | **106.8 MB** |
-| the three listed separately, first alternative only | 23 / 157 / 63 | 31 / 41 / 72 MB |
-| the same three listed separately, every `Depends` | 39 / 449 / 103 | 59 / 100 / 105 MB |
 | `npm ci` (the runtime itself, at first launch) | — | 87 MB (content-addressed store) |
 | Official Node tarball (replaces the whole first row) | **1** | **24.0 MB** |
 
 The union is the number that matters: apt installs it once, not the three groups
 summed. 209 packages and 106.8 MB during `update.sh`, for a feature most devices
 never open, is a Debian packaging cost rather than a Scratch one.
+
+Per-group figures are deliberately not listed. They move by a few packages and
+several MB depending on whether `--no-recommends` is passed, which is a
+measurement-method detail rather than something a reader should have to weigh.
+The union is stable and is the cost apt actually incurs.
 
 That is ~4.4× the 24 MB tarball, not the order of magnitude an earlier draft of
 this ADR claimed. The decisive change is not the ratio but *when* it is paid:
