@@ -506,3 +506,32 @@ def test_select_uv_default_index_uses_helper_when_environment_is_missing(tmp_pat
 
     assert result.returncode == 0, result.stderr
     assert result.stdout.endswith("https://mirrors.ustc.edu.cn/pypi/simple")
+
+
+def test_refresh_uv_project_restores_previous_venv_when_sync_fails(tmp_path: Path) -> None:
+    repo = _write_fake_project(
+        tmp_path,
+        """#!/bin/sh
+printf '%s\n' "$*" >> "$UV_CALL_LOG"
+if [ "$1" = "sync" ]; then
+    echo 'error: libfontconfig missing' >&2
+    exit 1
+fi
+[ "$1" = "venv" ] && exit 0
+exit 3
+""",
+    )
+    (repo / ".venv").mkdir()
+    (repo / ".venv" / "pyvenv.cfg").write_text(
+        "include-system-site-packages = true\n",
+        encoding="utf-8",
+    )
+    (repo / ".venv" / "site-packages").mkdir()
+    (repo / ".venv" / "site-packages" / "pygame").mkdir()
+    log = tmp_path / "uv.log"
+
+    result = _run_refresh(repo, log, {"UV_SYNC_MAX_ATTEMPTS": "1"})
+
+    assert result.returncode == 1
+    assert (repo / ".venv" / "site-packages" / "pygame").is_dir()
+    assert not list(repo.glob(".venv.previous.*"))

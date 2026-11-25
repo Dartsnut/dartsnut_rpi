@@ -301,18 +301,39 @@ setup_uv_project() {
 
 refresh_uv_project() {
     local status
+    local venv_backup=""
 
     resolve_uv_bin
     select_uv_default_index
     backup_uv_lock || return $?
     trap 'restore_uv_lock' RETURN INT TERM
 
-    rm -rf "${REPO_DIR}/venv0" "${REPO_DIR}/.venv"
+    rm -rf "${REPO_DIR}/venv0"
+    # Keep the current venv until the new one is built and verified: a failed
+    # sync (broken system lib, no network) must not leave the device with no
+    # dependencies, which is invisible until the next service restart.
+    if [ -d "${REPO_DIR}/.venv" ]; then
+        venv_backup="${REPO_DIR}/.venv.previous.$$"
+        if ! mv "${REPO_DIR}/.venv" "${venv_backup}"; then
+            venv_backup=""
+            rm -rf "${REPO_DIR}/.venv"
+        fi
+    fi
     sync_uv_project
     status=$?
     if [ "${status}" -eq 0 ]; then
         verify_uv_python_packages
         status=$?
+    fi
+
+    if [ "${status}" -eq 0 ]; then
+        if [ -n "${venv_backup}" ]; then
+            rm -rf "${venv_backup}"
+        fi
+    elif [ -n "${venv_backup}" ]; then
+        echo "uv refresh failed; restoring previous environment" >&2
+        rm -rf "${REPO_DIR}/.venv"
+        mv "${venv_backup}" "${REPO_DIR}/.venv"
     fi
 
     restore_uv_lock

@@ -614,3 +614,41 @@ def test_perform_update_clears_upgrade_state_after_unexpected_error(monkeypatch)
 
     assert "error" in result
     assert upgrade_states == [True, False]
+
+
+def test_perform_update_reports_failure_when_head_before_update_is_unknown(monkeypatch):
+    _use_direct_update_sources(monkeypatch)
+    calls = []
+    repair_markers = []
+    callback_calls = []
+    upgrade_states = _record_upgrade_state(monkeypatch)
+
+    monkeypatch.setattr(git_operations, "_get_current_branch", lambda: "master")
+    monkeypatch.setattr(
+        git_operations,
+        "mark_update_repair_pending",
+        lambda: repair_markers.append("mark"),
+    )
+    monkeypatch.setattr(
+        git_operations,
+        "clear_update_repair_pending",
+        lambda: repair_markers.append("clear"),
+    )
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        if cmd == ["git", "rev-parse", "HEAD"]:
+            raise subprocess.CalledProcessError(128, cmd)
+        return _cp("")
+
+    monkeypatch.setattr(git_operations.subprocess, "run", fake_run)
+
+    result = git_operations.perform_update(
+        before_terminal_action=lambda: callback_calls.append(len(calls))
+    )
+
+    assert result["error_code"] == "6004"
+    assert calls == [["git", "rev-parse", "HEAD"]]
+    assert repair_markers == []
+    assert callback_calls == [1]
+    assert upgrade_states == [False]

@@ -351,6 +351,18 @@ def _perform_update_locked(before_terminal_action, defer_terminal_actions, befor
             pass  # Ignore errors creating flag file
         return {"action": "perform_update", "message": "Update successful"}
     except subprocess.CalledProcessError as e:
+        if old_commit is None:
+            # Nothing was touched yet (git itself is unusable). Rolling back to
+            # None would raise TypeError out of this handler, skipping
+            # before_terminal() and leaving the remote update request set.
+            set_upgrade_in_progress(False)
+            upgrade_started = False
+            before_terminal()
+            return create_error_response(
+                "perform_update",
+                ErrorCode.GIT_UPDATE_FAILED,
+                "Unable to update the system. The system has been restored to the previous version",
+            )
         mark_update_repair_pending()
         set_upgrade_in_progress(True)
         upgrade_started = True
