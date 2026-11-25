@@ -114,8 +114,8 @@ def _node_bin() -> str:
     """The Node binary to run: the vendored one when present, else PATH.
 
     Vendored rather than apt because the Debian closure is what makes a
-    firmware update slow: nodejs+npm+build-essential resolves to hundreds of
-    packages, while the official tarball is one file and 24 MB. The tarball is a
+    firmware update slow: nodejs+npm+build-essential dedupes to 209 packages and
+    106.8 MB, while the official tarball is one file and 24 MB. The tarball is a
     plain directory with the same layout, so pointing at its bin/ is the whole
     integration.
     """
@@ -400,8 +400,8 @@ def _remove_stale_node_staging() -> None:
 def ensure_node() -> bool:
     """Install the pinned Node tarball into NODE_ROOT. Idempotent.
 
-    One 24 MB file and one sequential extract, versus hundreds of apt packages
-    for nodejs+npm+build-essential. The download is a plain directory
+    One 24 MB file and one sequential extract, versus 209 apt packages and
+    106.8 MB for nodejs+npm+build-essential. The download is a plain directory
     (bin/, lib/, include/), extracted at the root so `bin/node` resolves.
 
     Verified by checksum before extraction: this is the one artifact we fetch
