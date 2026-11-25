@@ -21,6 +21,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - fix: apply the same Scratch runtime gate to sideloaded projects — a sideload session runs a Scratch payload on the shared runtime, so the one path that skipped the check launched against a missing runtime
 - fix: restart a sideload session without re-uploading the program — a replacement start stopped the previous session, whose teardown deleted the staged payload, and the start that followed then failed with "failed to prepare app environment"; the exit observer could also delete the payload after the replacement had validated it
 
+- fix: install Node from a pinned tarball instead of `apt`, which removed a full apt run from the update path — adding `nodejs`/`npm` to `system-packages.txt` forced `apt-get update` on every device, measured at 69 s per update on a warm cache and a healthy LAN (43 s of it apt) and far worse on a slow link; the same update now takes 8 s. Verified with `nodejs`/`npm`/`build-essential` purged: the runner resolves to `/var/lib/dartsnut/node/bin/node` and the VM steps
+- fix: actually run Scratch games on the vendored Node — `is_installed()` trusted a valid stamp, so every 2.2.0 device (which has a stamp but no vendored Node) reported "installed" and never provisioned, and the launch shim is copied from a template at install time so already-installed games kept exec'ing a bare `node` from `PATH`; the shim is now refreshed at launch
+- fix: keep `npm ci`'s staging out of `/tmp` — it is a 454 MB tmpfs on the device and the tree unpacks to ~324 MB, so the install failed with a truncated `package.json` instead of an out-of-space error
+- fix: remove the empty `NODE_ROOT` and orphaned staging directories a failed or SIGKILLed install left behind, and log download progress so a slow link does not look like a hang
+
 ### Changed
 - feat: pin the Scratch stage to the top of the play area instead of centring it — the 128x96 stage now sits at y=0 with a 32-row control band below it, replacing the two 16-row strips that were dead space
 - feat: reset the device through a dedicated server-side `reset_remote_device` RPC instead of publishing a reset-shaped patch, so the device asks for a reset over the sync socket and polls the returned outbox ref for the outcome
