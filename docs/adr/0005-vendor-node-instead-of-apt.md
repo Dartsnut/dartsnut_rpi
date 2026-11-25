@@ -47,6 +47,26 @@ A device that never launches a Scratch game now pays nothing at all, and the
 17-minute update no longer touches Node. `build-essential` is unaffected either
 way (see above), so it is excluded from both columns.
 
+**The apt group was not the only cost.** Measured after this change, with the
+apt step reduced to a no-op (`All required apt packages are already installed`,
+1 s):
+
+| Path | Bytes |
+|---|---|
+| git delta for the release change (v2.1.1 → release), gzipped | **102 KB** |
+| the same change as a `git archive` of the tree | 28.9 MB |
+| the whole release tree, uncompressed | 63.6 MB |
+
+The update is a `git fetch` + `git reset --hard`, so it moves the delta, not the
+tree — and the delta is tiny. `update.sh` completed in **16 s** on the device
+under those conditions. That means the 17-minute figure was dominated by
+`apt-get install` of the Node group, and removing it should account for nearly
+all of the saving rather than a fraction. This is inferred from the two
+measurements, not from timing a 2.1.1 device end to end.
+
+The large files in the tree (`uv` alone is 49.2 MB of the 63.6 MB) never move
+unless they change, which is why the delta stays small.
+
 Node is now provisioned like the runtime: downloaded once, into
 `/var/lib/dartsnut/node`, on the same launch worker, outside the checkout so
 `git reset --hard` cannot remove it.
