@@ -11,10 +11,19 @@ Every figure below was measured on the device.
 ## What actually cost the time
 
 `install_system_packages.sh` calls `apt-get update` only when a package is
-missing, then installs. The index refresh is the expensive half: timed on the box
-it is **9 s** with a warm index cache and **7 min 55 s** with a cold one on a slow
-link. That 7m55s run reported `0 upgraded, 0 newly installed` — the entire time
-was index download, not package download.
+missing, then installs. The index refresh is the expensive half, and it is
+expensive because the metadata is large: **`/var/lib/apt/lists` is 149 MB** of
+`Packages` indices on this image, refreshed across every configured suite.
+
+`apt-get update` with everything already cached measured 7.7–8.5 s on a healthy
+LAN. On a device link that delivers a few tens of KB/s, 149 MB of index is
+minutes of transfer before a single package is fetched — on every device, every
+time the package list changes.
+
+An earlier revision of this ADR quoted 7 min 55 s for one apt step. That figure
+came from a run overlapping other apt jobs of mine and included lock contention,
+so it is not a clean measurement. The 149 MB index size and the repeatable
+7.7–8.5 s are what the conclusion rests on.
 
 So an update that adds one package to `system-packages.txt` pays a full apt
 metadata refresh on every device, and the package transfer on top.
