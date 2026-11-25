@@ -4,70 +4,73 @@
 
 A firmware update that added the Scratch runtime to `system-packages.txt` took
 **17 minutes** on a real device (2.1.1 → 2.2.0, measured 14:55–15:12). The cause
-was not `npm ci` — that is ~35 s. It was the apt transaction.
+was not `npm ci` — that is ~35 s. It was apt.
 
-All figures below were measured on the device. The 209-package union was
-reproduced by two independently written dependency walks that agree exactly:
+Every figure below was measured on the device.
 
-| Component | Packages | Bytes |
-|---|---|---|
-| `nodejs` + `npm` + `build-essential` (what 2.2.0 shipped) | **209** | **106.8 MB** |
-| `npm ci` (the runtime itself, at first launch) | — | 87 MB (content-addressed store) |
-| Official Node tarball (replaces nodejs and npm) | **1** | **24.0 MB** |
+## What actually cost the time
 
-**`build-essential` cannot be removed from the list.** It is a hard `Depends` of
-`gobject-introspection-bin`, reached from `libgirepository1.0-dev`, which our
-list already requires:
+`install_system_packages.sh` calls `apt-get update` only when a package is
+missing, then installs. The index refresh is the expensive half: timed on the box
+it is **9 s** with a warm index cache and **7 min 55 s** with a cold one on a slow
+link. That 7m55s run reported `0 upgraded, 0 newly installed` — the entire time
+was index download, not package download.
+
+So an update that adds one package to `system-packages.txt` pays a full apt
+metadata refresh on every device, and the package transfer on top.
+
+## What this change removes
+
+| Measure | Result |
+|---|---|
+| base list closure (the 14 packages already in the list) | 508 packages |
+| `nodejs` + `npm` closure | 449 packages, 60.0 MB |
+| of those, already needed by the base list | 76 |
+| **net new beyond the base list** | **373 packages, 38.7 MB** |
+| Official Node tarball (replaces `nodejs` + `npm`) | **1** file, 24.0 MB |
+
+The net figure is the one that matters, and it is why earlier drafts of this ADR
+were wrong: they quoted a 209-package / 106.8 MB union for
+`nodejs`+`npm`+`build-essential`, which double-counted a group the device already
+pays for.
+
+## `build-essential` was never part of it
+
+It is in the **base** closure, via `libgirepository1.0-dev`, and absent from the
+`nodejs`+`npm` closure:
 
 ```
 libgirepository1.0-dev -> gobject-introspection -> gobject-introspection-bin -> build-essential
+
+build-essential in base closure : True
+build-essential in node closure : False
 ```
 
-Verified by removing the package and reinstalling `libgirepository1.0-dev` alone:
-`build-essential` came straight back. Deleting its line from `system-packages.txt`
-is therefore cosmetic — apt installs it regardless. It is still deleted, because
-a list should not name a package that is not its own requirement, but it must not
-be counted as a saving.
+Verified by deleting the package and reinstalling `libgirepository1.0-dev` alone:
+it came straight back. Its line is removed from `system-packages.txt` because a
+list should not name a package that is not its own requirement — but it is not a
+saving, and it is excluded from every figure above.
 
-So the saving is `nodejs` + `npm` and their `node-*` dependencies, not the
-209-package union. The net figure was not separately measured — the walks kept
-timing out on the device — so this ADR does not quote one. What is certain is
-the direction and the mechanism: the update no longer requests either package,
-and a device that never launches a Scratch game now pays nothing at all.
-
-The ratio against the 24 MB tarball is not the point, and an earlier draft of
-this ADR overstated it. What matters is *when* the bytes are paid:
-
-| | apt, during `update.sh` | Node, at first launch |
-|---|---|---|
-| before | nodejs + npm + their `node-*` deps | same transaction |
-| after | **none of them** | 24.0 MB, 1 file |
-
-A device that never launches a Scratch game now pays nothing at all, and the
-17-minute update no longer touches Node. `build-essential` is unaffected either
-way (see above), so it is excluded from both columns.
-
-**The apt group was not the only cost.** Measured after this change, with the
-apt step reduced to a no-op (`All required apt packages are already installed`,
-1 s):
+## The other half of the update: git
 
 | Path | Bytes |
 |---|---|
 | git delta for the release change (v2.1.1 → release), gzipped | **102 KB** |
 | the same change as a `git archive` of the tree | 28.9 MB |
-| the whole release tree, uncompressed | 63.6 MB |
+| the whole release tree, uncompressed | 63.6 MB (49.2 MB of it `uv`) |
 
-The update is a `git fetch` + `git reset --hard`, so it moves the delta, not the
-tree — and the delta is tiny. `update.sh` completed in **16 s** on the device
-under those conditions. That means the 17-minute figure was dominated by
-`apt-get install` of the Node group, and removing it should account for nearly
-all of the saving rather than a fraction. This is inferred from the two
-measurements, not from timing a 2.1.1 device end to end.
+The update is `git fetch` + `git reset --hard`, so it moves the delta — 102 KB.
+Large files never move unless they change. `update.sh` completed in **16 s** on
+the device once the apt step was a no-op.
 
-The large files in the tree (`uv` alone is 49.2 MB of the 63.6 MB) never move
-unless they change, which is why the delta stays small.
+That is why removing `nodejs`/`npm` should account for nearly all of the 17
+minutes: the git half is kilobytes, so the apt half was almost everything. This
+is inferred from those two measurements, not from a stopwatch on a 2.1.1 device,
+which was not available.
 
-Node is now provisioned like the runtime: downloaded once, into
+## What replaces it
+
+Node is provisioned like the runtime already is: downloaded once, into
 `/var/lib/dartsnut/node`, on the same launch worker, outside the checkout so
 `git reset --hard` cannot remove it.
 
@@ -93,10 +96,11 @@ both `gl` and `canvas` publish a matching prebuild first.
 
 **Considered options:** keep apt and accept 17 minutes (the current state, and a
 blocker for a low-exposure feature); keep apt but move it off the update path
-(still pays 209 packages and 106.8 MB on first launch); use Bun (ruled out — `gl` is built on
-NAN/V8 and Bun runs JavaScriptCore, so it fails with an undefined V8 symbol;
-`gl-bun` is an experimental N-API fork with single-digit weekly downloads);
-`--no-install-recommends` (no effect: the 61 `node-*` packages are hard
+(still pays 373 packages and 38.7 MB, plus a cold index refresh, on first
+launch); use Bun (ruled out — `gl` is built on NAN/V8 and Bun runs
+JavaScriptCore, so it fails with an undefined V8 symbol; `gl-bun` is an
+experimental N-API fork with single-digit weekly downloads);
+`--no-install-recommends` (no effect: the `node-*` packages are hard
 dependencies).
 
 **Accepted risks:** the device now downloads from `nodejs.org` at launch rather
