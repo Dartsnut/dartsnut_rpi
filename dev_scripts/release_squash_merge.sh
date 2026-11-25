@@ -38,6 +38,13 @@ ALLOWLIST=(
   .gitattributes
   .gitignore
   README.md
+  # Conveyed with the device tree: ADR 0001 requires the AGPL text and the
+  # notices to ship alongside the bundled runtime, and ADR 0002 grants MIT
+  # through LICENSE. Stripping them from a release that ships AGPL code would
+  # be a compliance regression, not a size saving.
+  LICENSE
+  THIRD_PARTY_NOTICES.md
+  LICENSE-AGPL-3.0.txt
   uv
   uv.sha256
   main.py
