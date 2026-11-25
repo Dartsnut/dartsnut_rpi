@@ -48,6 +48,11 @@ An earlier revision quoted 7 min 55 s for one apt step. That run overlapped othe
 apt jobs of mine and included lock contention, so the figure is retracted. The
 149 MB index size and the repeatable 7.7–8.5 s are what the conclusion rests on.
 
+**The strongest check:** `system-packages.txt` on this branch is byte-identical to
+v2.1.1, the last release that updated in normal time. v2.2.0 was the only release
+that ever added lines to it. A 2.1.1 -> 2.2.1 device therefore finds nothing
+missing, `apt-get update` never runs, and the update is the 102 KB git delta alone.
+
 ## `build-essential` was never part of it
 
 It arrives with the **base** list, via `libgirepository1.0-dev`, and is absent
