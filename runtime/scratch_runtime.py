@@ -114,8 +114,8 @@ def _node_bin() -> str:
     """The Node binary to run: the vendored one when present, else PATH.
 
     Vendored rather than apt because the Debian closure is what makes a
-    firmware update slow: nodejs+npm+build-essential is 519 packages and
-    186 MB, while the official tarball is one file and 24 MB. The tarball is a
+    firmware update slow: nodejs+npm+build-essential resolves to hundreds of
+    packages, while the official tarball is one file and 24 MB. The tarball is a
     plain directory with the same layout, so pointing at its bin/ is the whole
     integration.
     """
@@ -366,11 +366,42 @@ def _download_file(url: str, destination: str, expected_sha256: str) -> None:
         )
 
 
+def _remove_stale_node_staging() -> None:
+    """Delete staging dirs a killed install left beside NODE_ROOT.
+
+    `tempfile.TemporaryDirectory` cleans up on exception but not on SIGKILL,
+    which is exactly what the systemd restart in update.sh does to a running
+    install. Observed on a device: two orphaned `tmp??????/` dirs holding 13 MB
+    and 8 MB of a partial tarball. On a 14 GB eMMC that accumulates.
+    """
+    parent = os.path.dirname(_node_root()) or _node_root()
+    try:
+        entries = os.listdir(parent)
+    except OSError:
+        return
+    for entry in entries:
+        # TemporaryDirectory names are tmpXXXXXXXX; nothing else we create here
+        # uses that prefix, and both are siblings of node/.
+        if not entry.startswith("tmp") or not os.path.isdir(os.path.join(parent, entry)):
+            continue
+        path = os.path.join(parent, entry)
+        # Only remove it if it looks like our staging area, never an unrelated
+        # directory that happens to start with "tmp".
+        try:
+            contents = os.listdir(path)
+        except OSError:
+            continue
+        if not any(name.endswith(".tar.xz") or name == "unpacked" for name in contents):
+            continue
+        shutil.rmtree(path, ignore_errors=True)
+        _log.info("scratch runtime: removed stale Node staging dir %s", path)
+
+
 def ensure_node() -> bool:
     """Install the pinned Node tarball into NODE_ROOT. Idempotent.
 
-    One 24 MB file and one sequential extract, versus 519 apt packages and
-    186 MB for nodejs+npm+build-essential. The download is a plain directory
+    One 24 MB file and one sequential extract, versus hundreds of apt packages
+    for nodejs+npm+build-essential. The download is a plain directory
     (bin/, lib/, include/), extracted at the root so `bin/node` resolves.
 
     Verified by checksum before extraction: this is the one artifact we fetch
@@ -378,6 +409,7 @@ def ensure_node() -> bool:
     """
     if node_installed():
         return True
+    _remove_stale_node_staging()
     root = _node_root()
     name = f"node-v{NODE_VERSION}-linux-arm64"
     url = f"{NODE_MIRROR}/v{NODE_VERSION}/{name}.tar.xz"

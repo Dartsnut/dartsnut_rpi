@@ -468,6 +468,34 @@ def test_ensure_node_skips_transfer_when_already_present(
     assert downloaded == []
 
 
+def test_stale_node_staging_dirs_are_removed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, real_ensure_node
+) -> None:
+    """A SIGKILLed install leaves staging behind; it must not accumulate.
+
+    update.sh restarts the service, which SIGKILLs a running install before
+    TemporaryDirectory can clean up. Observed on a device as orphaned tmp??????/
+    dirs holding partial tarballs.
+    """
+    parent = tmp_path / "dartsnut"
+    parent.mkdir()
+    stale = parent / "tmpab12cd34"
+    stale.mkdir()
+    (stale / "node-v20.19.2-linux-arm64.tar.xz").write_bytes(b"partial")
+
+    # A directory that merely starts with "tmp" but is not ours must survive.
+    unrelated = parent / "tmpbackups"
+    unrelated.mkdir()
+    (unrelated / "notes.txt").write_text("keep me", encoding="utf-8")
+
+    monkeypatch.setattr(scratch_runtime, "NODE_ROOT", str(parent / "node"))
+
+    scratch_runtime._remove_stale_node_staging()
+
+    assert not stale.exists(), "orphaned staging must be removed"
+    assert unrelated.is_dir(), "must not delete a dir that only looks similar"
+
+
 def test_node_installed_requires_the_vendored_binary(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, real_ensure_node
 ) -> None:
