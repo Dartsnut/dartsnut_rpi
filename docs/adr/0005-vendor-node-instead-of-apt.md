@@ -53,6 +53,26 @@ v2.1.1, the last release that updated in normal time. v2.2.0 was the only releas
 that ever added lines to it. A 2.1.1 -> 2.2.1 device therefore finds nothing
 missing, `apt-get update` never runs, and the update is the 102 KB git delta alone.
 
+## Measured A/B on one device
+
+Same box, same network, nodejs/npm absent, only `system-packages.txt` differing:
+
+| List | `update.sh` | apt step |
+|---|---|---|
+| **this branch** (identical to v2.1.1) | **8 s** | `already installed; skipping` |
+| **v2.2.0** (with nodejs/npm/build-essential) | **~50 s** | `Installing missing packages: nodejs npm` |
+
+The apt install transaction alone ran **16:33:03 -> 16:33:46 = 43 s** (from
+`/var/log/apt/history.log`) on a warm package cache and a healthy LAN. That is
+the floor: a device with a cold cache, or on a link delivering tens of KB/s,
+pays the same transaction plus the index refresh, which is where the 17 minutes
+came from.
+
+So the change turns a 43 s apt transaction (and its index refresh) into nothing,
+on a device that already has the base packages. It is not a byte-count
+improvement -- the 20.1 MB of packages is replaced by a 24 MB tarball, which is
+larger -- it is the removal of a full apt run from the update path.
+
 ## `build-essential` was never part of it
 
 It arrives with the **base** list, via `libgirepository1.0-dev`, and is absent
