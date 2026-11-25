@@ -39,8 +39,8 @@ The runtime is now installed by the launch that needs it:
   not ready; try again shortly", so the app retries instead of the device
   silently waiting.
 - Node is provisioned at launch rather than from `system-packages.txt`, which
-  would make every firmware update pay a full apt index refresh plus 373 net new
-  packages for a feature few devices use. See ADR 0005.
+  would make every firmware update pay a full apt index refresh plus 154 packages
+  for a feature few devices use. See ADR 0005.
 
 **Considered options:** keep boot provisioning (every device pays ~35 s and
 ~300 MB per runtime change for a feature few launch); install inline on the

@@ -114,9 +114,8 @@ def _node_bin() -> str:
     """The Node binary to run: the vendored one when present, else PATH.
 
     Vendored rather than apt because the Debian closure is what makes a
-    firmware update slow: nodejs+npm adds 373 packages and 38.7 MB on top of what
-    the device already installs, and forces a full apt index refresh (~8 minutes
-    on a cold cache over a slow link), while the official tarball is one file and
+    firmware update slow: nodejs+npm is 154 packages and forces a full apt index
+    refresh (149 MB of indices), while the official tarball is one file and
     24 MB. (build-essential is not part of that saving: it arrives anyway via
     libgirepository1.0-dev -> gobject-introspection-bin.) The tarball is a plain
     directory with the same layout, so pointing at its bin/ is the whole
@@ -403,8 +402,8 @@ def _remove_stale_node_staging() -> None:
 def ensure_node() -> bool:
     """Install the pinned Node tarball into NODE_ROOT. Idempotent.
 
-    One 24 MB file and one sequential extract, versus 373 net new apt packages
-    and a forced index refresh for nodejs+npm. The download is a plain directory
+    One 24 MB file and one sequential extract, versus 154 apt packages and a
+    forced index refresh for nodejs+npm. The download is a plain directory
     (bin/, lib/, include/), extracted at the root so `bin/node` resolves.
 
     Verified by checksum before extraction: this is the one artifact we fetch

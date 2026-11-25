@@ -6,53 +6,55 @@ A firmware update that added the Scratch runtime to `system-packages.txt` took
 **17 minutes** on a real device (2.1.1 → 2.2.0, measured 14:55–15:12). The cause
 was not `npm ci` — that is ~35 s. It was apt.
 
-Every figure below was measured on the device.
-
-## What actually cost the time
-
-`install_system_packages.sh` calls `apt-get update` only when a package is
-missing, then installs. The index refresh is the expensive half, and it is
-expensive because the metadata is large: **`/var/lib/apt/lists` is 149 MB** of
-`Packages` indices on this image, refreshed across every configured suite.
-
-`apt-get update` with everything already cached measured 7.7–8.5 s on a healthy
-LAN. On a device link that delivers a few tens of KB/s, 149 MB of index is
-minutes of transfer before a single package is fetched — on every device, every
-time the package list changes.
-
-An earlier revision of this ADR quoted 7 min 55 s for one apt step. That figure
-came from a run overlapping other apt jobs of mine and included lock contention,
-so it is not a clean measurement. The 149 MB index size and the repeatable
-7.7–8.5 s are what the conclusion rests on.
-
-So an update that adds one package to `system-packages.txt` pays a full apt
-metadata refresh on every device, and the package transfer on top.
-
 ## What this change removes
+
+The authoritative figures come from apt itself, not from a dependency walk —
+`apt-get install --print-uris -y nodejs npm` on a device with both packages
+absent:
+
+```
+154 newly installed, 0 to remove
+Need to get 0 B/20.1 MB of archives.
+After this operation, 112 MB of additional disk space will be used.
+```
 
 | Measure | Result |
 |---|---|
-| base list closure (the 14 packages already in the list) | 508 packages |
-| `nodejs` + `npm` closure | 449 packages, 60.0 MB |
-| of those, already needed by the base list | 76 |
-| **net new beyond the base list** | **373 packages, 38.7 MB** |
+| `nodejs` + `npm` | **154 packages, 20.1 MB download, 112 MB unpacked** |
+| `build-essential` among them? | **No** |
+| base list (the 14 packages already in the list) | 16 packages, 13.7 MB |
 | Official Node tarball (replaces `nodejs` + `npm`) | **1** file, 24.0 MB |
 
-The net figure is the one that matters, and it is why earlier drafts of this ADR
-were wrong: they quoted a 209-package / 106.8 MB union for
-`nodejs`+`npm`+`build-essential`, which double-counted a group the device already
-pays for.
+Earlier revisions of this ADR quoted 209 / 106.8 MB, 373 / 38.7 MB and
+146 / 31.0 MB. All three came from dependency walks I wrote, which disagree with
+each other and with apt because they resolve alternatives by guesswork. Only the
+apt number is real: it is the set apt will actually fetch. The tarball is larger
+than the 20.1 MB download, so the saving is **package count, disk, and the apt
+index refresh** — not the transfer bytes.
+
+## Why a 20.1 MB swap was worth 17 minutes
+
+The transfer is not the cost. `install_system_packages.sh` calls `apt-get update`
+whenever anything is missing, and on this image `/var/lib/apt/lists` holds
+**149 MB** of `Packages` indices that must be refreshed first. Measured here,
+with everything already cached, `apt-get update` alone takes **7.7–8.5 s** on a
+healthy LAN. At device link speeds that is minutes of transfer before the 20.1 MB
+is even fetched.
+
+So removing `nodejs`/`npm` removes the reason `apt-get update` runs at all on an
+otherwise-current device. That is the fix; the package bytes are incidental.
+
+An earlier revision quoted 7 min 55 s for one apt step. That run overlapped other
+apt jobs of mine and included lock contention, so the figure is retracted. The
+149 MB index size and the repeatable 7.7–8.5 s are what the conclusion rests on.
 
 ## `build-essential` was never part of it
 
-It is in the **base** closure, via `libgirepository1.0-dev`, and absent from the
-`nodejs`+`npm` closure:
+It arrives with the **base** list, via `libgirepository1.0-dev`, and is absent
+from the `nodejs`+`npm` set — confirmed above by apt's own output:
 
 ```
 libgirepository1.0-dev -> gobject-introspection -> gobject-introspection-bin -> build-essential
-
-build-essential in base closure : True
-build-essential in node closure : False
 ```
 
 Verified by deleting the package and reinstalling `libgirepository1.0-dev` alone:
@@ -74,7 +76,7 @@ the device once the apt step was a no-op.
 
 That is why removing `nodejs`/`npm` should account for nearly all of the 17
 minutes: the git half is kilobytes, so the apt half was almost everything. This
-is inferred from those two measurements, not from a stopwatch on a 2.1.1 device,
+is inferred from those measurements, not from a stopwatch on a 2.1.1 device,
 which was not available.
 
 ## What replaces it
@@ -105,12 +107,11 @@ both `gl` and `canvas` publish a matching prebuild first.
 
 **Considered options:** keep apt and accept 17 minutes (the current state, and a
 blocker for a low-exposure feature); keep apt but move it off the update path
-(still pays 373 packages and 38.7 MB, plus a cold index refresh, on first
-launch); use Bun (ruled out — `gl` is built on NAN/V8 and Bun runs
-JavaScriptCore, so it fails with an undefined V8 symbol; `gl-bun` is an
-experimental N-API fork with single-digit weekly downloads);
-`--no-install-recommends` (no effect: the `node-*` packages are hard
-dependencies).
+(still forces an index refresh and 154 packages on first launch); use Bun (ruled
+out — `gl` is built on NAN/V8 and Bun runs JavaScriptCore, so it fails with an
+undefined V8 symbol; `gl-bun` is an experimental N-API fork with single-digit
+weekly downloads); `--no-install-recommends` (no effect: the `node-*` packages
+are hard dependencies).
 
 **Accepted risks:** the device now downloads from `nodejs.org` at launch rather
 than from the distro mirror, so a network that allows only Debian mirrors cannot
