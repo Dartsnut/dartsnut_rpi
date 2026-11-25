@@ -1,6 +1,7 @@
 # Reset an app environment at launch instead of refusing to start
 
-**Status:** accepted
+- **Status:** Accepted
+- **Deciders:** Dartsnut engineering
 
 Launching an app whose environment was not ready (missing interpreter, or a stamp
 that no longer matched the app's metadata) used to log a refusal and return

@@ -2,10 +2,6 @@
 
 **Status:** accepted
 
-**Numbering:** this ADR is `0003` relative to this branch. The sibling branch
-`fix/app-env-reset-at-launch` also ships a `0001`; renumber on whichever lands
-second.
-
 Launching a Scratch (`.sb3`) game used to require a shared Node runtime that was
 installed in the background at boot and retried until it succeeded. Every device
 paid for it: `npm ci` downloads ~300 MB and runs ~35 s on a Pi, and a firmware
