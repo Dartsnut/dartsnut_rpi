@@ -334,7 +334,12 @@ def run_main_loop(
             elif ctx.start_game:
                 ctx.start_game = False
                 term_game_process(ctx.game)
-                ctx.game = start_game_process(ctx.game_id)
+                started = start_game_process(ctx.game_id, ctx)
+                if started is not None and started.get("reset_pending"):
+                    # Background reset will re-arm ctx.start_game when it finishes.
+                    ctx.game = None
+                else:
+                    ctx.game = started
                 if ctx.game is not None:
                     term_widget_processes(ctx.pages)
                     ctx.transition_to(in_game_state_cls())

@@ -5,6 +5,7 @@ import logging
 import os
 import signal
 import threading
+import types
 
 from PIL import Image
 
@@ -226,7 +227,9 @@ def test_start_game_process_skips_pico8_sync_without_key(monkeypatch, tmp_path):
     assert events[0] == ("popen", str(tmp_path / "apps" / "pico8"))
 
 
-def test_start_game_process_returns_none_when_venv_is_not_ready(monkeypatch, tmp_path):
+def test_start_game_process_schedules_environment_reset_when_venv_is_not_ready(
+    monkeypatch, tmp_path
+):
     monkeypatch.chdir(tmp_path)
     app_dir = tmp_path / "apps" / "chess"
     app_dir.mkdir(parents=True)
@@ -234,7 +237,19 @@ def test_start_game_process_returns_none_when_venv_is_not_ready(monkeypatch, tmp
     monkeypatch.setattr(gl, "app_venv_ready", lambda gid: False)
     monkeypatch.setattr(gl, "ensure_app_venv", _unexpected_ensure_app_venv)
 
-    assert gl.start_game_process("chess") is None
+    resets = []
+    monkeypatch.setattr(
+        gl,
+        "reset_app_environment_async",
+        lambda app_id, **kwargs: resets.append(app_id) or True,
+    )
+
+    ctx = types.SimpleNamespace(start_game=False, game_id=None, set_game_status=None)
+    result = gl.start_game_process("chess", ctx)
+
+    assert result == {"game_id": "chess", "reset_pending": True}
+    assert resets == ["chess"]
+    assert ctx.start_game is False
 
 
 def test_term_game_process_kills_running_process_and_cleans_resources(monkeypatch):

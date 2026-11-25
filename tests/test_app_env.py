@@ -532,3 +532,92 @@ def test_ensure_sideload_venv_does_not_require_backend_metadata(monkeypatch, tmp
     assert app_env.ensure_sideload_app_venv(str(app_dir), "widget") is True
     assert (app_dir / "pyproject.toml").is_file()
     assert not (app_dir / ".dartsnut_backend.json").exists()
+
+
+def test_ensure_app_venv_launch_reset_does_not_mark_failed(monkeypatch, tmp_path):
+    """A launch-time reset must not escalate into a re-download on failure."""
+    monkeypatch.chdir(tmp_path)
+    app_dir = tmp_path / "apps" / "chess"
+    app_dir.mkdir(parents=True)
+    (app_dir / "main.py").write_text("", encoding="utf-8")
+    _write_backend_metadata("chess", "game")
+    monkeypatch.setattr(app_env, "app_venv_ready", lambda _app_id: False)
+    monkeypatch.setattr(app_env, "_materialize_pyproject", lambda *a: None)
+    monkeypatch.setattr(app_env, "_remove_invalid_venv", lambda *a: None)
+    monkeypatch.setattr(
+        app_env,
+        "_uv_sync",
+        lambda *a: (_ for _ in ()).throw(subprocess.CalledProcessError(1, "uv")),
+    )
+
+    assert app_env.ensure_app_venv("chess", mark_failed=False) is False
+    assert app_env.app_venv_setup_failed("chess") is False
+
+
+def test_ensure_app_venv_download_reset_marks_failed(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    app_dir = tmp_path / "apps" / "chess"
+    app_dir.mkdir(parents=True)
+    (app_dir / "main.py").write_text("", encoding="utf-8")
+    _write_backend_metadata("chess", "game")
+    monkeypatch.setattr(app_env, "app_venv_ready", lambda _app_id: False)
+    monkeypatch.setattr(app_env, "_materialize_pyproject", lambda *a: None)
+    monkeypatch.setattr(app_env, "_remove_invalid_venv", lambda *a: None)
+    monkeypatch.setattr(
+        app_env,
+        "_uv_sync",
+        lambda *a: (_ for _ in ()).throw(subprocess.CalledProcessError(1, "uv")),
+    )
+
+    assert app_env.ensure_app_venv("chess") is False
+    assert app_env.app_venv_setup_failed("chess") is True
+
+
+def test_reset_app_environment_async_runs_reset_in_background(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    app_dir = tmp_path / "apps" / "chess"
+    app_dir.mkdir(parents=True)
+    (app_dir / "main.py").write_text("", encoding="utf-8")
+    calls = []
+    monkeypatch.setattr(
+        app_env,
+        "ensure_app_venv",
+        lambda app_id, **kwargs: calls.append((app_id, kwargs)) or True,
+    )
+    done = []
+    started_events = []
+    launched = app_env.reset_app_environment_async(
+        "chess", on_start=lambda: started_events.append(1), on_done=done.append
+    )
+
+    assert launched is True
+    for _ in range(200):
+        if done:
+            break
+        import time as _time
+
+        _time.sleep(0.01)
+
+    assert started_events == [1]
+    assert done == [True]
+    assert calls == [("chess", {"mark_failed": False})]
+
+
+def test_reset_app_environment_async_deduplicates_in_flight_app(monkeypatch):
+    import threading
+
+    release = threading.Event()
+    monkeypatch.setattr(
+        app_env, "ensure_app_venv", lambda *_a, **_k: release.wait(2) or True
+    )
+
+    assert app_env.reset_app_environment_async("dup-app") is True
+    assert app_env.reset_app_environment_async("dup-app") is False
+    release.set()
+    for _ in range(200):
+        with app_env._env_reset_lock:
+            if "dup-app" not in app_env._env_reset_inflight:
+                break
+        import time as _time
+
+        _time.sleep(0.01)

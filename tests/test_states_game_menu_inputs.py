@@ -34,7 +34,7 @@ class _Ctx:
 
         self.term_game_process = lambda _g: None
         self.term_widget_processes = lambda _p: None
-        self.start_game_process = lambda _gid: {"process": self.proc, "game_id": "g1"}
+        self.start_game_process = lambda _gid, _ctx: {"process": self.proc, "game_id": "g1"}
         self.set_game_status = lambda gid, st: self.status_calls.append((gid, st))
         self.get_device_info = lambda: {}
         self.setting_select_index = 0
@@ -101,7 +101,7 @@ def test_game_select_btn_b_transitions_to_menu():
 
 def test_game_select_sets_reload_conf_when_start_fails():
     ctx = _Ctx()
-    ctx.start_game_process = lambda _gid: None
+    ctx.start_game_process = lambda _gid, _ctx: None
     state = GameSelectState()
 
     state.handle_input(ctx, {"btn_a": True})
@@ -146,7 +146,7 @@ def test_game_select_shows_loading_before_pico8_start(monkeypatch):
     monkeypatch.setattr(sgame.assets, "create_loading_image", lambda: "loading-frame")
     seen = []
 
-    def _start(gid):
+    def _start(gid, _ctx):
         seen.append((gid, list(ctx.display.frames), ctx.display.presents))
         return {"process": ctx.proc, "game_id": gid}
 

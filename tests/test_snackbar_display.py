@@ -264,3 +264,38 @@ def test_busy_expiry_retries_the_frame_that_removed_snackbar():
     assert display.present() is True
     display.update_frame_buffer(Image.new("RGB", (128, 160), "green"))
     assert target.frames[-1].getpixel((0, 120)) == (0, 128, 0)
+
+
+def test_scrolling_snackbar_stays_up_for_a_full_pass():
+    """A message wider than the screen scrolls and outlives the 5s default."""
+    clock = _Clock()
+    target = _Display()
+    display = SnackbarDisplay(target, monotonic=clock)
+    display.update_frame_buffer(Image.new("RGB", (128, 128), (0, 0, 0)))
+
+    display.show_snackbar("FAILED TO RESET ENVIRONMENT")
+    clock.now = 1.0
+    display.present()
+    start_frame = target.frames[-1]
+
+    clock.now = 3.0
+    display.present()
+    scrolled_frame = target.frames[-1]
+    assert scrolled_frame.tobytes() != start_frame.tobytes()
+
+    clock.now = 6.0
+    display.present()
+    assert display._message == "FAILED TO RESET ENVIRONMENT"
+
+
+def test_short_snackbar_still_expires_at_the_default_duration():
+    clock = _Clock()
+    target = _Display()
+    display = SnackbarDisplay(target, monotonic=clock)
+    display.update_frame_buffer(Image.new("RGB", (128, 128), (0, 0, 0)))
+
+    display.show_snackbar("TEST")
+    clock.now = 5.0
+    display.present()
+
+    assert display._message is None

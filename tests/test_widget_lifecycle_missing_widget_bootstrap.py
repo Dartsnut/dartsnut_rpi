@@ -71,7 +71,7 @@ def test_start_page_process_marks_spawned_widget_loading_until_first_frame(
         return shm
 
     monkeypatch.setattr(wl.shared_memory, "SharedMemory", _shared_memory)
-    monkeypatch.setattr("core.app_env.app_venv_ready", lambda _widget_id: True)
+    monkeypatch.setattr(wl, "app_venv_ready", lambda _widget_id: True)
     monkeypatch.setattr(wl, "ensure_app_venv", _unexpected_ensure_app_venv)
     monkeypatch.setattr(wl, "process_widget_fields", lambda _widget_id, fields: fields)
     monkeypatch.setattr(wl, "app_python_command", lambda *_args: ["python", "main.py"])
@@ -142,7 +142,7 @@ def test_restart_widget_process_starts_fresh_loading_cycle(monkeypatch, tmp_path
         return shm
 
     monkeypatch.setattr(wl.shared_memory, "SharedMemory", _shared_memory)
-    monkeypatch.setattr("core.app_env.app_venv_ready", lambda _widget_id: True)
+    monkeypatch.setattr(wl, "app_venv_ready", lambda _widget_id: True)
     monkeypatch.setattr(wl, "ensure_app_venv", _unexpected_ensure_app_venv)
     monkeypatch.setattr(wl, "process_widget_fields", lambda _widget_id, fields: fields)
     monkeypatch.setattr(wl, "app_python_command", lambda *_args: ["python", "main.py"])
@@ -167,3 +167,36 @@ def test_restart_widget_process_starts_fresh_loading_cycle(monkeypatch, tmp_path
     assert widget_entry["has_small_widget"] is None
     assert widget_entry["process"].pid == 1234
     assert created["shm"].buf[0] == 1
+
+
+def _reset_widget_limits(monkeypatch):
+    wl._widget_environment_reset_last_attempt.clear()
+    wl._widget_environment_reset_attempts.clear()
+    wl._widget_environment_reset_reported.clear()
+    monkeypatch.setattr(wl, "reset_app_environment_async", lambda *a, **k: True)
+
+
+def test_widget_environment_reset_is_throttled_per_window(monkeypatch):
+    _reset_widget_limits(monkeypatch)
+    monkeypatch.setattr(wl.time, "time", lambda: 100.0)
+
+    assert wl._request_widget_environment_reset("digitalclock") is True
+    # Same window: the widget loop calls this every frame, so it must be a no-op.
+    assert wl._request_widget_environment_reset("digitalclock") is False
+
+    monkeypatch.setattr(wl.time, "time", lambda: 100.0 + wl.WIDGET_ENVIRONMENT_RESET_INTERVAL_SECONDS)
+    assert wl._request_widget_environment_reset("digitalclock") is True
+
+
+def test_widget_environment_reset_caps_attempts_per_boot(monkeypatch):
+    _reset_widget_limits(monkeypatch)
+    clock = {"now": 0.0}
+    monkeypatch.setattr(wl.time, "time", lambda: clock["now"])
+
+    for _ in range(wl.WIDGET_ENVIRONMENT_RESET_MAX_ATTEMPTS):
+        assert wl._request_widget_environment_reset("digitalclock") is True
+        clock["now"] += wl.WIDGET_ENVIRONMENT_RESET_INTERVAL_SECONDS
+
+    # A permanently broken widget must stop hitting the SD card.
+    clock["now"] += 3600
+    assert wl._request_widget_environment_reset("digitalclock") is False

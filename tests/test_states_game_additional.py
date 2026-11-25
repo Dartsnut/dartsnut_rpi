@@ -52,7 +52,7 @@ class _Ctx:
 
         self.term_game_process = lambda _g: None
         self.term_widget_processes = lambda _p: None
-        self.start_game_process = lambda _gid: {"process": self.proc, "game_id": "g1"}
+        self.start_game_process = lambda _gid, _ctx: {"process": self.proc, "game_id": "g1"}
         self.set_game_status = lambda gid, st: self.status_calls.append((gid, st))
         self.get_device_info = lambda: {}
 
