@@ -60,15 +60,17 @@ Same box, same network, nodejs/npm absent, only `system-packages.txt` differing:
 | List | `update.sh` | apt step |
 |---|---|---|
 | **this branch** (identical to v2.1.1) | **8 s** | `already installed; skipping` |
-| **v2.2.0** (with nodejs/npm/build-essential) | **~50 s** | `Installing missing packages: nodejs npm` |
+| **v2.2.0** (with nodejs/npm/build-essential) | **69 s** | `Installing missing packages: nodejs npm` |
 
 The apt install transaction alone ran **16:33:03 -> 16:33:46 = 43 s** (from
-`/var/log/apt/history.log`) on a warm package cache and a healthy LAN. That is
+`/var/log/apt/history.log`), inside a 69 s `update.sh` — so ~26 s of the update
+was the index refresh and the rest of the script. Both runs were on a warm
+package cache and a healthy LAN. That is
 the floor: a device with a cold cache, or on a link delivering tens of KB/s,
 pays the same transaction plus the index refresh, which is where the 17 minutes
 came from.
 
-So the change turns a 43 s apt transaction (and its index refresh) into nothing,
+So the change turns a 69 s update (43 s of it apt) into 8 s,
 on a device that already has the base packages. It is not a byte-count
 improvement -- the 20.1 MB of packages is replaced by a 24 MB tarball, which is
 larger -- it is the removal of a full apt run from the update path.
