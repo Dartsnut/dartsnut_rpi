@@ -429,7 +429,7 @@ def game_sim_harness(fake_remote_sync, monkeypatch: pytest.MonkeyPatch):
     ctx.term_widget_processes = lambda _pages: widget_terminated.append(True)
     ctx.term_game_process = lambda game: game_terminated.append(str(game.get("game_id", "")))
     ctx.start_game_process = (
-        lambda gid: {
+        lambda gid, _ctx=None: {
             "process": process,
             "shm": None,
             "game_id": gid,

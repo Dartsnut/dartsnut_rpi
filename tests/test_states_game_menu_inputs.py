@@ -164,3 +164,17 @@ def test_game_select_does_not_paint_loading_for_other_games():
     GameSelectState().handle_input(ctx, {"btn_a": True})
 
     assert ctx.display.frames == []
+
+
+def test_game_select_stays_on_the_picker_while_a_setup_runs(monkeypatch):
+    """A pending install or reset relaunches itself; the picker must not advance."""
+    ctx = _Ctx()
+    ctx.display = _Display()
+    monkeypatch.setattr(sgame.assets, "create_loading_image", lambda: "loading-frame")
+    ctx.start_game_process = lambda _gid, _ctx: {"game_id": "g1", "runtime_setup_pending": True}
+
+    GameSelectState().handle_input(ctx, {"btn_a": True})
+
+    assert ctx.display.frames == ["loading-frame"]
+    assert ctx.transitions == []
+    assert ctx.game is None

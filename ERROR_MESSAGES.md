@@ -55,6 +55,9 @@ A file system error occurred
 ### 1009 - APP_ENV_SETUP_FAILED
 Unable to set up the app environment
 
+### 1010 - GAME_ENGINE_SETUP_FAILED
+Unable to set up the game engine
+
 ---
 
 ## 2xxx: Network Errors
