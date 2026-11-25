@@ -6,34 +6,46 @@ A firmware update that added the Scratch runtime to `system-packages.txt` took
 **17 minutes** on a real device (2.1.1 → 2.2.0, measured 14:55–15:12). The cause
 was not `npm ci` — that is ~35 s. It was the apt transaction.
 
-All figures below were measured on the device, and the union was reproduced by
-two independently written dependency walks that agree exactly:
+All figures below were measured on the device. The 209-package union was
+reproduced by two independently written dependency walks that agree exactly:
 
 | Component | Packages | Bytes |
 |---|---|---|
-| `nodejs` + `npm` + `build-essential`, **deduped union** (what apt pays) | **209** | **106.8 MB** |
+| `nodejs` + `npm` + `build-essential` (what 2.2.0 shipped) | **209** | **106.8 MB** |
 | `npm ci` (the runtime itself, at first launch) | — | 87 MB (content-addressed store) |
-| Official Node tarball (replaces the whole first row) | **1** | **24.0 MB** |
+| Official Node tarball (replaces nodejs and npm) | **1** | **24.0 MB** |
 
-The union is the number that matters: apt installs it once, not the three groups
-summed. 209 packages and 106.8 MB during `update.sh`, for a feature most devices
-never open, is a Debian packaging cost rather than a Scratch one.
+**`build-essential` cannot be removed from the list.** It is a hard `Depends` of
+`gobject-introspection-bin`, reached from `libgirepository1.0-dev`, which our
+list already requires:
 
-Per-group figures are deliberately not listed. They move by a few packages and
-several MB depending on whether `--no-recommends` is passed, which is a
-measurement-method detail rather than something a reader should have to weigh.
-The union is stable and is the cost apt actually incurs.
+```
+libgirepository1.0-dev -> gobject-introspection -> gobject-introspection-bin -> build-essential
+```
 
-That is ~4.4× the 24 MB tarball, not the order of magnitude an earlier draft of
-this ADR claimed. The decisive change is not the ratio but *when* it is paid:
+Verified by removing the package and reinstalling `libgirepository1.0-dev` alone:
+`build-essential` came straight back. Deleting its line from `system-packages.txt`
+is therefore cosmetic — apt installs it regardless. It is still deleted, because
+a list should not name a package that is not its own requirement, but it must not
+be counted as a saving.
 
-| | apt during update | Node at first launch |
+So the saving is `nodejs` + `npm` and their `node-*` dependencies, not the
+209-package union. The net figure was not separately measured — the walks kept
+timing out on the device — so this ADR does not quote one. What is certain is
+the direction and the mechanism: the update no longer requests either package,
+and a device that never launches a Scratch game now pays nothing at all.
+
+The ratio against the 24 MB tarball is not the point, and an earlier draft of
+this ADR overstated it. What matters is *when* the bytes are paid:
+
+| | apt, during `update.sh` | Node, at first launch |
 |---|---|---|
-| before | 106.8 MB, 209 packages | part of the same apt group |
-| after | **0 bytes** | 24.0 MB, 1 file |
+| before | nodejs + npm + their `node-*` deps | same transaction |
+| after | **none of them** | 24.0 MB, 1 file |
 
 A device that never launches a Scratch game now pays nothing at all, and the
-17-minute update becomes an update that does not touch Node.
+17-minute update no longer touches Node. `build-essential` is unaffected either
+way (see above), so it is excluded from both columns.
 
 Node is now provisioned like the runtime: downloaded once, into
 `/var/lib/dartsnut/node`, on the same launch worker, outside the checkout so
