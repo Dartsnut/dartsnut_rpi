@@ -256,6 +256,27 @@ def test_a_python_app_is_not_detected_as_scratch(tmp_path: Path, monkeypatch) ->
     assert gl._is_scratch_game("chess") is False
 
 
+def test_a_stale_launch_shim_is_refreshed_at_launch(
+    apps_root: Path, snackbars, installs, ctx, no_process_spawn, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A game installed by an older release must pick up the current shim.
+
+    The shim is copied from a firmware template at install time, so it does not
+    update itself. A stale one exec'd a bare `node`, which silently ran apt's
+    binary on a device where the vendored Node was the whole point.
+    """
+    directory = _install_app(apps_root, "sb3game", scratch=True)
+    (directory / "main.py").write_text("# stale shim from an older release\n", encoding="utf-8")
+    monkeypatch.setattr(gl.scratch_runtime, "is_installed", lambda: True)
+
+    game = gl.start_game_process("sb3game", ctx)
+
+    assert game is not None
+    assert "stale shim" not in (directory / "main.py").read_text(encoding="utf-8")
+    assert "DARTSNUT_NODE_ROOT" in (directory / "main.py").read_text(encoding="utf-8")
+    gl.term_game_process(game)
+
+
 def test_an_app_with_an_sb3_is_detected_as_scratch(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.chdir(tmp_path)
     _install_app(tmp_path / "apps", "sb3game", scratch=True)

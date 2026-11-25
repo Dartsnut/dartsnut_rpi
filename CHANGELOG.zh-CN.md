@@ -20,6 +20,10 @@
 - 修复：sideload 项目同样经过 Scratch 运行时检查——sideload 会话在共享运行时上运行 Scratch 载荷，而这条路径此前跳过了检查，可能在运行时缺失时直接启动
 - 修复：重启 sideload 会话不再需要重新上传程序——替换启动会先停止上一个会话，而其清理过程删除了已暂存的程序，随后的启动便以“failed to prepare app environment”失败；进程退出的观察线程还可能在替换启动校验完成后再删掉程序
 
+- 修复：改为从固定版本的 tarball 安装 Node，不再使用 `apt`，从而把一整轮 apt 从升级路径中移除——把 `nodejs`/`npm` 写进 `system-packages.txt` 会让每台设备都执行 `apt-get update`，实测在热缓存与正常局域网下每次升级耗时 69 秒（其中 apt 占 43 秒），链路慢时更差；同一升级现在只需 8 秒。已卸载 `nodejs`/`npm`/`build-essential` 后验证：运行器解析到 `/var/lib/dartsnut/node/bin/node`，虚拟机正常步进
+- 修复：Scratch 游戏真正跑在自带的 Node 上——`is_installed()` 只信任时间戳，于是所有 2.2.0 设备（有时间戳但没有自带 Node）都报告"已安装"而永不安装；且启动 shim 是安装时从模板复制的，已安装的游戏一直 `exec` 路径上的 `node`。现在启动时会刷新 shim
+- 修复：`npm ci` 的临时目录不再落在 `/tmp`——设备上它是 454 MB 的 tmpfs，而依赖树解包后约 324 MB，安装因此以 `package.json` 被截断的形式失败，而不是明确的磁盘空间不足
+- 修复：清理失败或被 SIGKILL 的安装留下的空 `NODE_ROOT` 与残留临时目录，并为下载打进度日志，避免慢链路看起来像卡死
 ### 更改
 - 功能：Scratch 舞台改为贴在播放区顶部，不再居中——128x96 的舞台现在位于 y=0，下方让出 32 行作为控制条，替代原先上下各 16 行的空白区域
 - 功能：设备重置改为调用服务端专用 RPC `reset_remote_device`，不再下发重置形态的补丁；设备经同步 socket 发起重置，并通过返回的 outbox ref 查询其结果
