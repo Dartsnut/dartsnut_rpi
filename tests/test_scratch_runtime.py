@@ -16,8 +16,9 @@ import pytest
 
 from runtime import scratch_runtime
 
-# Captured before any autouse fixture swaps it, for the installer's own tests.
+# Captured before any autouse fixture swaps them, for the installer's own tests.
 _REAL_ENSURE_NODE = scratch_runtime.ensure_node
+_REAL_NODE_INSTALLED = scratch_runtime.node_installed
 
 
 @pytest.fixture()
@@ -72,11 +73,13 @@ def fixed_abi(monkeypatch: pytest.MonkeyPatch) -> None:
 def node_present(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     """Treat Node as already provisioned; these tests are about the runtime.
 
-    `ensure_installed` gates on `ensure_node`, which otherwise downloads a real
-    linux-arm64 tarball. Tests for the installer itself restore the real one.
+    `is_installed` and `ensure_installed` both gate on the vendored Node, which
+    otherwise downloads a real linux-arm64 tarball. Tests for the installer
+    itself restore the real `ensure_node`.
     """
     calls: list[int] = []
     monkeypatch.setattr(scratch_runtime, "ensure_node", lambda: calls.append(1) or True)
+    monkeypatch.setattr(scratch_runtime, "node_installed", lambda: True)
     return calls
 
 
@@ -84,6 +87,7 @@ def node_present(monkeypatch: pytest.MonkeyPatch) -> list[int]:
 def real_ensure_node(monkeypatch: pytest.MonkeyPatch) -> None:
     """Restore the real installer for tests that drive it directly."""
     monkeypatch.setattr(scratch_runtime, "ensure_node", _REAL_ENSURE_NODE)
+    monkeypatch.setattr(scratch_runtime, "node_installed", _REAL_NODE_INSTALLED)
 
 
 def _fake_install(succeeds: bool = True):
@@ -465,7 +469,7 @@ def test_ensure_node_skips_transfer_when_already_present(
 
 
 def test_node_installed_requires_the_vendored_binary(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, real_ensure_node
 ) -> None:
     """A device with apt's /usr/bin/node must not look provisioned."""
     monkeypatch.setattr(scratch_runtime, "NODE_ROOT", str(tmp_path / "missing"))
@@ -504,6 +508,25 @@ def test_npm_staging_stays_out_of_tmp(
 
     assert seen["TMPDIR"] == scratch_runtime.runtime_dir()
     assert seen["npm_config_cache"].startswith(scratch_runtime.runtime_dir())
+
+
+def test_a_valid_stamp_without_vendored_node_is_not_installed(
+    runtime_dir: Path, bundled_sources: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Upgrade path: 2.2.0 stamped a runtime whose Node came from apt.
+
+    Those devices have a valid stamp and no /var/lib/dartsnut/node. Treating
+    them as installed would keep them on the apt binary forever, which is the
+    dependency this provisioning exists to drop.
+    """
+    monkeypatch.setattr(scratch_runtime, "_run_npm_install", _fake_install())
+    scratch_runtime.ensure_installed()
+    assert scratch_runtime.is_installed() is True
+
+    # Simulate the upgrade: stamp survives, vendored Node does not.
+    monkeypatch.setattr(scratch_runtime, "node_installed", lambda: False)
+
+    assert scratch_runtime.is_installed() is False, "must re-provision, not trust the stamp"
 
 
 # --- Node ABI ----------------------------------------------------------------

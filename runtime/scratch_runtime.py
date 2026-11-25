@@ -214,7 +214,15 @@ def expected_stamp() -> str:
 
 
 def is_installed() -> bool:
-    """True when the runtime is present and matches this firmware and Node ABI."""
+    """True when the runtime is present and matches this firmware and Node ABI.
+
+    Requires the vendored Node, not just a valid stamp. A device upgrading from
+    a release that installed Node via apt has a valid stamp but no
+    /var/lib/dartsnut/node, and without this it would keep running on the apt
+    binary forever -- which is the dependency this provisioning exists to drop.
+    """
+    if not node_installed():
+        return False
     expected = expected_stamp()
     if not expected:
         return False
@@ -332,8 +340,14 @@ def node_installed() -> bool:
 
 
 def _download_file(url: str, destination: str, expected_sha256: str) -> None:
-    """Fetch url to destination, refusing anything whose sha256 differs."""
+    """Fetch url to destination, refusing anything whose sha256 differs.
+
+    Logs progress: this is a 24 MB fetch on links that can take minutes, and an
+    install that looks hung is indistinguishable from a working one otherwise.
+    """
     digest = hashlib.sha256()
+    received = 0
+    last_log = time.monotonic()
     with urllib.request.urlopen(url, timeout=60) as response, open(destination, "wb") as out:
         while True:
             chunk = response.read(1 << 16)
@@ -341,6 +355,10 @@ def _download_file(url: str, destination: str, expected_sha256: str) -> None:
                 break
             digest.update(chunk)
             out.write(chunk)
+            received += len(chunk)
+            if time.monotonic() - last_log >= 10:
+                _log.info("scratch runtime: downloading Node %d KiB", received // 1024)
+                last_log = time.monotonic()
     actual = digest.hexdigest()
     if actual != expected_sha256:
         raise RuntimeError(
@@ -389,6 +407,10 @@ def ensure_node() -> bool:
                 shutil.move(os.path.join(source, entry), os.path.join(root, entry))
     except Exception as e:
         _log.error("scratch runtime: cannot install Node %s: %s", NODE_VERSION, e)
+        # A failed attempt must not leave a half-populated root behind: the ABI
+        # probe would keep saying "not installed" while bin/ sits empty, and the
+        # next attempt would merge into that debris.
+        shutil.rmtree(root, ignore_errors=True)
         return False
     if not node_installed():
         _log.error(
