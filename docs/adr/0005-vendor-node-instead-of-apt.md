@@ -4,17 +4,23 @@
 
 A firmware update that added the Scratch runtime to `system-packages.txt` took
 **17 minutes** on a real device (2.1.1 → 2.2.0, measured 14:55–15:12). The cause
-was not `npm ci` — that is ~35 s. It was the apt transaction:
+was not `npm ci` — that is ~35 s. It was the apt transaction.
+
+The apt cost depends on how alternatives are resolved, so the honest figure is a
+range. Both measurements were taken on the device:
 
 | Component | Packages | Bytes |
 |---|---|---|
-| `nodejs` + `npm` + `build-essential` (dependency union) | **519** | **186 MB** |
-| `npm ci` (the runtime itself) | — | 88 MB |
-| Official Node tarball | **1** | **24 MB** |
+| `nodejs` / `npm` / `build-essential` (first alternative only) | 23 / 157 / 63 | 31 / 41 / 72 MB |
+| the same three (every `Depends`, alternatives included) | 39 / 449 / 103 | 59 / 100 / 105 MB |
+| `npm ci` (the runtime itself) | — | 87 MB (content-addressed store) |
+| Official Node tarball (replaces the whole first group) | **1** | **24.0 MB** |
 
-519 packages is not a Scratch cost, it is a Debian packaging cost: `npm` alone
-pulls 67 `node-*` packages, and `build-essential` pulls 103. On a link that
-delivers the update in 17 minutes, bytes are the only thing that matters.
+Whatever the exact union, the shape is the same and it is not a Scratch cost: it
+is a Debian packaging cost. `npm` alone pulls 60–160 `node-*` packages depending
+on resolution, and `build-essential` 63–103. Against 24 MB in one file, the
+saving is an order of magnitude either way. On a link that needs 17 minutes,
+bytes are the only lever that matters.
 
 Node is now provisioned like the runtime: downloaded once, into
 `/var/lib/dartsnut/node`, on the same launch worker, outside the checkout so
@@ -42,7 +48,7 @@ both `gl` and `canvas` publish a matching prebuild first.
 
 **Considered options:** keep apt and accept 17 minutes (the current state, and a
 blocker for a low-exposure feature); keep apt but move it off the update path
-(still pays on first launch, still 186 MB); use Bun (ruled out — `gl` is built on
+(still pays on first launch, still the full apt group); use Bun (ruled out — `gl` is built on
 NAN/V8 and Bun runs JavaScriptCore, so it fails with an undefined V8 symbol;
 `gl-bun` is an experimental N-API fork with single-digit weekly downloads);
 `--no-install-recommends` (no effect: the 61 `node-*` packages are hard

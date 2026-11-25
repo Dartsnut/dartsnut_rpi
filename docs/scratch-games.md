@@ -164,9 +164,9 @@ shows **Failed to setup Scratch**; the next launch starts a fresh cycle.
 A device that cannot download or run Node shows **Game unavailable** instead of
 starting an install that cannot succeed. Node is fetched from `nodejs.org` (one
 24 MB tarball, checksum-verified, pinned version) rather than installed from the
-distro: apt's `nodejs`+`npm`+`build-essential` closure is 519 packages and
-186 MB, which turned a firmware update into a 17-minute download on a real
-device. See `docs/adr/0005-vendor-node-instead-of-apt.md`.
+distro: apt's `nodejs`+`npm`+`build-essential` closure is hundreds of packages,
+where the whole runtime is one 24 MB file. That cost turned a firmware update
+into a 17-minute download on a real device. See `docs/adr/0005-vendor-node-instead-of-apt.md`.
 
 If the user starts another game while an install is running, the install still
 completes but no longer launches the Scratch game over it — the runtime is ready
