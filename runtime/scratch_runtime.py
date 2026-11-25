@@ -20,8 +20,11 @@ import logging
 import os
 import shutil
 import subprocess
+import tarfile
+import tempfile
 import threading
 import time
+import urllib.request
 
 
 _log = logging.getLogger(__name__)
@@ -39,6 +42,18 @@ NODE_MODULES_FILENAME = "node_modules"
 # Runtime location. Outside the checkout on purpose: firmware updates replace
 # the tree, user data does not.
 RUNTIME_ROOT = os.environ.get("DARTSNUT_SCRATCH_RUNTIME_DIR", "/var/lib/dartsnut/scratch-runtime")
+
+# Node lives beside the runtime, for the same reason: `git reset --hard` during
+# a firmware update must not touch it, and it must survive between releases.
+NODE_ROOT = os.environ.get("DARTSNUT_NODE_ROOT", "/var/lib/dartsnut/node")
+
+# Pinned exactly. The gl prebuild is built for a specific ABI: v9.0.0-rc.10
+# publishes node-v115 (Node 20) and node-v127 (Node 22) but nothing for v137
+# (Node 24), so an unannounced major bump would break the install rather than
+# silently degrade.
+NODE_VERSION = "20.19.2"
+NODE_LINUX_ARM64_SHA256 = "0d0c4a1c3a5aa657b76873eaa962936c7dc7a45047bd3957322544967713dc72"
+NODE_MIRROR = "https://nodejs.org/dist"
 
 # The one file the Node runner needs from the Scratch project.
 PROJECT_MANIFEST = "project.json"
@@ -87,12 +102,35 @@ def runtime_dir() -> str:
     return RUNTIME_ROOT
 
 
+def _node_root() -> str:
+    return NODE_ROOT
+
+
+def _vendored_node() -> str:
+    return os.path.join(_node_root(), "bin", "node")
+
+
 def _node_bin() -> str:
-    return os.environ.get("DARTSNUT_NODE_BIN", "node")
+    """The Node binary to run: the vendored one when present, else PATH.
+
+    Vendored rather than apt because the Debian closure is what makes a
+    firmware update slow: nodejs+npm+build-essential is 519 packages and
+    186 MB, while the official tarball is one file and 24 MB. The tarball is a
+    plain directory with the same layout, so pointing at its bin/ is the whole
+    integration.
+    """
+    override = os.environ.get("DARTSNUT_NODE_BIN")
+    if override:
+        return override
+    return _vendored_node() if os.path.isfile(_vendored_node()) else "node"
 
 
 def _npm_bin() -> str:
-    return os.environ.get("DARTSNUT_NPM_BIN", "npm")
+    override = os.environ.get("DARTSNUT_NPM_BIN")
+    if override:
+        return override
+    vendored = os.path.join(_node_root(), "bin", "npm")
+    return vendored if os.path.isfile(vendored) else "npm"
 
 
 def node_abi() -> str:
@@ -219,12 +257,21 @@ def _run_npm_install(directory: str) -> None:
     cannot leave a module behind that the fingerprint no longer describes.
     """
     command = [_npm_bin(), "ci", "--no-audit", "--no-fund"]
+    # Keep npm's staging inside the runtime dir. The device's /tmp is a 454 MB
+    # tmpfs and this tree unpacks to ~324 MB, so inheriting TMPDIR=/tmp makes
+    # the install fail with a truncated package.json rather than a clear
+    # "no space left". Also point the cache here: root's ~/.npm is another 90 MB
+    # on the SD card that a reinstall does not need to re-download.
+    env = dict(os.environ)
+    env["TMPDIR"] = directory
+    env["npm_config_cache"] = os.path.join(directory, ".npm-cache")
     result = subprocess.run(
         command,
         cwd=directory,
         capture_output=True,
         text=True,
         timeout=900,
+        env=env,
     )
     if result.returncode != 0:
         tail = (result.stderr or result.stdout or "").strip().splitlines()[-5:]
@@ -272,14 +319,101 @@ def _modules_load(directory: str) -> bool:
     return True
 
 
+def node_installed() -> bool:
+    """True when the *vendored* Node runs and reports an ABI.
+
+    Deliberately not `node_abi()` alone: a device that still has apt's
+    /usr/bin/node would satisfy that, and the whole point of vendoring is to
+    stop depending on it.
+    """
+    if not os.path.isfile(_vendored_node()):
+        return False
+    return bool(node_abi())
+
+
+def _download_file(url: str, destination: str, expected_sha256: str) -> None:
+    """Fetch url to destination, refusing anything whose sha256 differs."""
+    digest = hashlib.sha256()
+    with urllib.request.urlopen(url, timeout=60) as response, open(destination, "wb") as out:
+        while True:
+            chunk = response.read(1 << 16)
+            if not chunk:
+                break
+            digest.update(chunk)
+            out.write(chunk)
+    actual = digest.hexdigest()
+    if actual != expected_sha256:
+        raise RuntimeError(
+            f"checksum mismatch for {url}: expected {expected_sha256}, got {actual}"
+        )
+
+
+def ensure_node() -> bool:
+    """Install the pinned Node tarball into NODE_ROOT. Idempotent.
+
+    One 24 MB file and one sequential extract, versus 519 apt packages and
+    186 MB for nodejs+npm+build-essential. The download is a plain directory
+    (bin/, lib/, include/), extracted at the root so `bin/node` resolves.
+
+    Verified by checksum before extraction: this is the one artifact we fetch
+    from a third party at runtime, and it becomes an executable we launch.
+    """
+    if node_installed():
+        return True
+    root = _node_root()
+    name = f"node-v{NODE_VERSION}-linux-arm64"
+    url = f"{NODE_MIRROR}/v{NODE_VERSION}/{name}.tar.xz"
+    started = time.monotonic()
+    try:
+        os.makedirs(root, exist_ok=True)
+        # Stage beside the destination, not in /tmp: /tmp is a 454 MB tmpfs on
+        # the device and this archive plus its unpacked tree would overflow it.
+        staging_parent = os.path.dirname(root) or root
+        os.makedirs(staging_parent, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=staging_parent) as tmp:
+            archive = os.path.join(tmp, f"{name}.tar.xz")
+            _download_file(url, archive, NODE_LINUX_ARM64_SHA256)
+            staging = os.path.join(tmp, "unpacked")
+            os.makedirs(staging)
+            with tarfile.open(archive, "r:xz") as tar:
+                # `data` filters absolute paths and escapes out. Python 3.14
+                # makes this the default; being explicit keeps 3.11-3.13 quiet.
+                try:
+                    tar.extractall(staging, filter="data")
+                except TypeError:
+                    tar.extractall(staging)
+            # Strip the top-level directory so NODE_ROOT/bin/node is the binary.
+            inner = os.path.join(staging, name)
+            source = inner if os.path.isdir(inner) else staging
+            for entry in os.listdir(source):
+                shutil.move(os.path.join(source, entry), os.path.join(root, entry))
+    except Exception as e:
+        _log.error("scratch runtime: cannot install Node %s: %s", NODE_VERSION, e)
+        return False
+    if not node_installed():
+        _log.error(
+            "scratch runtime: Node %s installed but does not report an ABI", NODE_VERSION
+        )
+        return False
+    _log.info(
+        "scratch runtime: installed node %s elapsed=%.1fs dir=%s",
+        NODE_VERSION,
+        time.monotonic() - started,
+        root,
+    )
+    return True
+
+
 def ensure_installed(*, force: bool = False) -> bool:
-    """Provision the runtime if it is missing or stale. Idempotent.
+    """Provision Node and the runtime if missing or stale. Idempotent.
 
     Copies the bundled sources, runs the pinned install, then writes the stamp.
     The stamp is written last so an interrupted install never looks complete.
     """
     if not force and is_installed():
         return True
+    if not ensure_node():
+        return False
     with _install_lock:
         # Another thread or process instance may have finished while we waited.
         if not force and is_installed():

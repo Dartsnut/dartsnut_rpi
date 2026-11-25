@@ -9,11 +9,15 @@ stamp's meaning, not npm's behaviour.
 from __future__ import annotations
 
 import os
+import shutil
 from pathlib import Path
 
 import pytest
 
 from runtime import scratch_runtime
+
+# Captured before any autouse fixture swaps it, for the installer's own tests.
+_REAL_ENSURE_NODE = scratch_runtime.ensure_node
 
 
 @pytest.fixture()
@@ -62,6 +66,24 @@ def fixed_abi(monkeypatch: pytest.MonkeyPatch) -> None:
     # still exercise the real probe.
     monkeypatch.setattr(scratch_runtime, "_abi_cache", ("node", "115"))
     monkeypatch.setattr(scratch_runtime, "_node_bin", lambda: "node")
+
+
+@pytest.fixture(autouse=True)
+def node_present(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """Treat Node as already provisioned; these tests are about the runtime.
+
+    `ensure_installed` gates on `ensure_node`, which otherwise downloads a real
+    linux-arm64 tarball. Tests for the installer itself restore the real one.
+    """
+    calls: list[int] = []
+    monkeypatch.setattr(scratch_runtime, "ensure_node", lambda: calls.append(1) or True)
+    return calls
+
+
+@pytest.fixture()
+def real_ensure_node(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Restore the real installer for tests that drive it directly."""
+    monkeypatch.setattr(scratch_runtime, "ensure_node", _REAL_ENSURE_NODE)
 
 
 def _fake_install(succeeds: bool = True):
@@ -352,6 +374,136 @@ def test_a_failed_launch_install_reports_failure_and_allows_a_retry(
     assert scratch_runtime.is_installed() is False
     # The next launch must be able to try again.
     assert scratch_runtime.start_install_async() is True
+
+
+# --- Node install -------------------------------------------------------------
+
+
+def _fake_node_tarball(tmp_path: Path) -> Path:
+    """An archive shaped like the official one: one top-level dir with bin/."""
+    import tarfile
+
+    name = f"node-v{scratch_runtime.NODE_VERSION}-linux-arm64"
+    source = tmp_path / name
+    (source / "bin").mkdir(parents=True)
+    (source / "bin" / "node").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    (source / "bin" / "node").chmod(0o755)
+    (source / "lib").mkdir()
+    archive = tmp_path / f"{name}.tar.xz"
+    with tarfile.open(archive, "w:xz") as tar:
+        tar.add(source, arcname=name)
+    return archive
+
+
+def test_ensure_node_strips_the_top_level_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, real_ensure_node
+) -> None:
+    """`bin/node` must land at the root, not under node-vX-linux-arm64/."""
+    import hashlib
+
+    archive = _fake_node_tarball(tmp_path)
+    root = tmp_path / "node-root"
+    monkeypatch.setattr(scratch_runtime, "NODE_ROOT", str(root))
+    monkeypatch.setattr(
+        scratch_runtime, "NODE_LINUX_ARM64_SHA256", hashlib.sha256(archive.read_bytes()).hexdigest()
+    )
+    monkeypatch.setattr(
+        scratch_runtime, "_download_file", lambda url, dest, sha: shutil.copy2(archive, dest)
+    )
+    # Real node_installed: the gate must flip only once the binary is in place.
+    monkeypatch.setattr(scratch_runtime, "node_abi", lambda: "115")
+
+    assert scratch_runtime.ensure_node() is True
+    assert (root / "bin" / "node").is_file()
+    assert (root / "lib").is_dir()
+
+
+def test_ensure_node_rejects_a_checksum_mismatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, real_ensure_node
+) -> None:
+    """The tarball becomes an executable we launch, so the hash is load-bearing."""
+    archive = _fake_node_tarball(tmp_path)
+    root = tmp_path / "node-root"
+    monkeypatch.setattr(scratch_runtime, "NODE_ROOT", str(root))
+    monkeypatch.setattr(scratch_runtime, "NODE_LINUX_ARM64_SHA256", "0" * 64)
+
+    # Serve the archive through the real verifier: the hash must reject it.
+    class _Response:
+        def __init__(self) -> None:
+            self._data = archive.read_bytes()
+            self._pos = 0
+
+        def read(self, n: int) -> bytes:
+            chunk = self._data[self._pos:self._pos + n]
+            self._pos += len(chunk)
+            return chunk
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(scratch_runtime.urllib.request, "urlopen", lambda url, timeout: _Response())
+
+    assert scratch_runtime.ensure_node() is False
+    assert not (root / "bin" / "node").exists()
+
+
+def test_ensure_node_skips_transfer_when_already_present(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, real_ensure_node
+) -> None:
+    monkeypatch.setattr(scratch_runtime, "NODE_ROOT", str(tmp_path))
+    monkeypatch.setattr(scratch_runtime, "node_installed", lambda: True)
+    downloaded: list[str] = []
+    monkeypatch.setattr(
+        scratch_runtime, "_download_file", lambda url, dest, sha: downloaded.append(url)
+    )
+
+    assert scratch_runtime.ensure_node() is True
+    assert downloaded == []
+
+
+def test_node_installed_requires_the_vendored_binary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A device with apt's /usr/bin/node must not look provisioned."""
+    monkeypatch.setattr(scratch_runtime, "NODE_ROOT", str(tmp_path / "missing"))
+    monkeypatch.setattr(scratch_runtime, "node_abi", lambda: "115")
+
+    assert scratch_runtime.node_installed() is False
+
+
+def test_a_runtime_install_fails_when_node_cannot_be_provisioned(
+    runtime_dir: Path, bundled_sources: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(scratch_runtime, "ensure_node", lambda: False)
+
+    assert scratch_runtime.ensure_installed() is False
+    assert scratch_runtime.is_installed() is False
+
+
+def test_npm_staging_stays_out_of_tmp(
+    runtime_dir: Path, bundled_sources: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The device's /tmp is a 454 MB tmpfs; the tree unpacks to ~324 MB."""
+    seen: dict[str, str] = {}
+
+    class _Result:
+        returncode = 0
+        stdout = ""
+        stderr = ""
+
+    def _run(command, **kwargs):
+        seen.update(kwargs.get("env") or {})
+        os.makedirs(os.path.join(kwargs["cwd"], "node_modules"), exist_ok=True)
+        return _Result()
+
+    monkeypatch.setattr(scratch_runtime.subprocess, "run", _run)
+    scratch_runtime.ensure_installed()
+
+    assert seen["TMPDIR"] == scratch_runtime.runtime_dir()
+    assert seen["npm_config_cache"].startswith(scratch_runtime.runtime_dir())
 
 
 # --- Node ABI ----------------------------------------------------------------

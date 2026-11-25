@@ -87,4 +87,5 @@ Scratch..."), and no menu row, icon, or screen is named after Scratch.
 ## Follow-up
 
 - `THIRD_PARTY_NOTICES.md` — written, covers §4 compliance and trademark.
-- Node and `node_modules` provisioning and ABI pinning — not yet decided.
+- Node and `node_modules` provisioning and ABI pinning — decided: ADR 0004
+  (install at launch) and ADR 0005 (vendor the tarball, pin the ABI).

@@ -161,8 +161,12 @@ shows **Setting up Scratch** and starts once the install ends. If the install
 fails it is retried on a backoff (5s, 15s, 30s, 60s, 120s) before the panel
 shows **Failed to setup Scratch**; the next launch starts a fresh cycle.
 
-A device with no Node at all cannot install, so it shows **Game unavailable**
-instead of starting an install that cannot succeed.
+A device that cannot download or run Node shows **Game unavailable** instead of
+starting an install that cannot succeed. Node is fetched from `nodejs.org` (one
+24 MB tarball, checksum-verified, pinned version) rather than installed from the
+distro: apt's `nodejs`+`npm`+`build-essential` closure is 519 packages and
+186 MB, which turned a firmware update into a 17-minute download on a real
+device. See `docs/adr/0005-vendor-node-instead-of-apt.md`.
 
 If the user starts another game while an install is running, the install still
 completes but no longer launches the Scratch game over it — the runtime is ready
@@ -175,9 +179,10 @@ sudo journalctl -u dartsnut_python.service | grep -i "scratch runtime"
 ```
 
 The runtime lives outside the firmware checkout, in
-`/var/lib/dartsnut/scratch-runtime`, so it survives firmware updates. It is
+`/var/lib/dartsnut/scratch-runtime`, so it survives firmware updates. Node lives
+beside it in `/var/lib/dartsnut/node`, for the same reason. The runtime is
 rebuilt on the next launch when a firmware update changes the runner or its
-pinned dependencies, or when Node itself changes version.
+pinned dependencies, or when the pinned Node version changes.
 
 The WebGL and canvas modules install from prebuilt arm64 binaries on the target
 image (Node 20 / ABI 115), so a device needs no compiler. A first install still
