@@ -62,3 +62,6 @@ echo "--- final bytes: $(stat -c %s /out.img)"
 '
 
 echo "src $(stat -f %z "$SRC") -> out $(stat -f %z "$OUT")"
+# macOS writes .Spotlight-V100/.fseventsd into any vfat volume it mounts, which
+# ends up on the card. Attach with -readonly and never let Finder see bootfs.
+echo "note: flash with raw dd only. Mounting bootfs in Finder pollutes the card."
