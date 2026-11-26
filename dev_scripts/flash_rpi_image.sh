@@ -89,12 +89,30 @@ progress() {  # label done_bytes start_epoch; renders to stderr
 
 echo "writing"
 START=$(date +%s)
+# Hold the raw device open for the whole transfer. Closing it between chunks
+# lets DiskArbitration probe and mount the half-written card, and the next
+# write then fails on a busy device.
+if ! exec 3>"$RAW"; then
+  echo "cannot open $RAW for writing. Is the card locked or already mounted?" >&2
+  exit 1
+fi
 for ((i = 0; i < CHUNKS; i++)); do
-  dd if="$IMG" of="$RAW" bs=$CHUNK skip=$i seek=$i count=1 conv=notrunc 2>/dev/null
+  if ! dd if="$IMG" bs=$CHUNK skip=$i count=1 2>/dev/null >&3; then
+    echo >&2
+    echo "write failed at chunk $i (offset $(( i * CHUNK )) bytes)" >&2
+    if mount | grep -q "${DISK}s"; then
+      echo "macOS mounted the card mid-write. Run 'diskutil unmountDisk force $DISK'" >&2
+      echo "first, then retry. Replugging the card also clears it." >&2
+    else
+      echo "the card may have dropped off the bus; replug and retry." >&2
+    fi
+    exit 1
+  fi
   done_bytes=$(( (i + 1) * CHUNK ))
   [ "$done_bytes" -le "$IMG_BYTES" ] || done_bytes=$IMG_BYTES
   progress writing "$done_bytes" "$START"
 done
+exec 3>&-
 sync; sync
 printf '\n  wrote in %ss\n' $(( $(date +%s) - START ))
 
