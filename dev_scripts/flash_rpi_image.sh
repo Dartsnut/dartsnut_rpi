@@ -69,26 +69,52 @@ fi
 RAW=${DISK/disk/rdisk}
 diskutil unmountDisk force "$DISK" >/dev/null 2>&1 || true
 
+# Transfer in chunks so progress can be counted. IMG_BYTES is 512-aligned
+# (guarded above), so a short final chunk is still a whole number of sectors
+# and the raw device accepts it.
+CHUNK=$(( 128 * 1024 * 1024 ))
+CHUNKS=$(( (IMG_BYTES + CHUNK - 1) / CHUNK ))
+
+progress() {  # label done_bytes start_epoch; renders to stderr
+  local label=$1 done=$2 start=$3 pct fill width=28 elapsed
+  pct=$(( done * 100 / IMG_BYTES ))
+  fill=$(( pct * width / 100 ))
+  elapsed=$(( $(date +%s) - start )); [ "$elapsed" -gt 0 ] || elapsed=1
+  printf '\r  %-9s [%s%s] %3d%%  %d/%d MiB  %d MiB/s' "$label" \
+    "$(printf '%*s' "$fill" '' | tr ' ' '#')" \
+    "$(printf '%*s' $(( width - fill )) '')" \
+    "$pct" $(( done / 1048576 )) $(( IMG_BYTES / 1048576 )) \
+    $(( done / 1048576 / elapsed )) >&2
+}
+
 echo "writing"
 START=$(date +%s)
-dd if="$IMG" of="$RAW" bs=4194304 2>/dev/null
+for ((i = 0; i < CHUNKS; i++)); do
+  dd if="$IMG" of="$RAW" bs=$CHUNK skip=$i seek=$i count=1 conv=notrunc 2>/dev/null
+  done_bytes=$(( (i + 1) * CHUNK ))
+  [ "$done_bytes" -le "$IMG_BYTES" ] || done_bytes=$IMG_BYTES
+  progress writing "$done_bytes" "$START"
+done
 sync; sync
-echo "  wrote in $(( $(date +%s) - START ))s"
+printf '\n  wrote in %ss\n' $(( $(date +%s) - START ))
 
 if [ $VERIFY -eq 1 ]; then
   echo "verifying (reads the card back; never mounts it)"
   VSTART=$(date +%s)
-  # 4 MiB reads: fast on the card, and IMG_BYTES is a whole number of 512-byte
-  # sectors but not necessarily of 4 MiB, so trim the last partial block.
-  BLOCKS=$(( IMG_BYTES / 4194304 ))
-  REM=$(( IMG_BYTES % 4194304 ))
-  if [ "$REM" -eq 0 ]; then
-    CARD=$(dd if="$RAW" bs=4194304 count="$BLOCKS" 2>/dev/null | shasum -a 256 | cut -d' ' -f1)
-  else
-    CARD=$( { dd if="$RAW" bs=4194304 count="$BLOCKS" 2>/dev/null; \
-              dd if="$RAW" bs=512 skip=$(( BLOCKS * 8192 )) count=$(( REM / 512 )) 2>/dev/null; } \
-            | shasum -a 256 | cut -d' ' -f1)
-  fi
+  # Last chunk may be short: read only the remaining bytes, or the hash picks
+  # up whatever sits past the image on the card.
+  LAST=$(( IMG_BYTES % CHUNK )); [ "$LAST" -ne 0 ] || LAST=$CHUNK
+  CARD=$( { for ((i = 0; i < CHUNKS; i++)); do
+              if [ "$i" -eq $(( CHUNKS - 1 )) ] && [ "$LAST" -ne "$CHUNK" ]; then
+                dd if="$RAW" bs=512 skip=$(( i * CHUNK / 512 )) count=$(( LAST / 512 )) 2>/dev/null
+                n=$LAST
+              else
+                dd if="$RAW" bs=$CHUNK skip=$i count=1 2>/dev/null
+                n=$CHUNK
+              fi
+              progress verifying $(( i * CHUNK + n )) "$VSTART"
+            done; } | shasum -a 256 | cut -d' ' -f1 )
+  printf '\n'
   WANT=$(shasum -a 256 "$IMG" | cut -d' ' -f1)
   if [ "$CARD" != "$WANT" ]; then
     echo "VERIFY FAILED: card $CARD != image $WANT" >&2
