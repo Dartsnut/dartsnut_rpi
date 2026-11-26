@@ -21,6 +21,8 @@ package-lock.json.bak
 apps/
 downloads/
 logs/
+# SD wear simulator run log (dev_scripts/sd_wear_sim.py, grows for weeks)
+sdwear.log
 
 # Ignore device.json file
 device.json
