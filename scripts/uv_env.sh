@@ -123,6 +123,20 @@ _verify_system_gi() {
     return 1
 }
 
+_install_native_dbus_if_needed() {
+    local python="${REPO_DIR}/.venv/bin/python"
+    # Debian's native extensions only apply to its own interpreter.
+    if [ "$python" -ef /usr/bin/python3 ] ||
+        "$python" -c 'import dbus' 2>/dev/null; then
+        return 0
+    fi
+    if ! command -v cc >/dev/null || ! command -v pkg-config >/dev/null; then
+        sudo apt-get update || return $?
+        sudo apt-get install -y build-essential pkg-config || return $?
+    fi
+    _run_uv_with_root_cache_repair pip install --python "$python" 'dbus-python==1.4.0'
+}
+
 verify_uv_python_packages() {
     _verify_bluezero || return $?
     _verify_pygame_ce || return $?
@@ -218,13 +232,22 @@ _venv_has_system_site_packages() {
     grep -Eiq '^[[:space:]]*include-system-site-packages[[:space:]]*=[[:space:]]*true[[:space:]]*$' "${config_path}"
 }
 
+_compatible_base_python() {
+    [ -x "$1" ] || return 1
+    "$1" -Ic 'import sys
+if sys.version_info < (3, 13):
+    sys.exit(1)
+print(sys._base_executable)'
+}
+
 ensure_uv_venv() {
-    if [ -d "${REPO_DIR}/.venv" ] && _venv_has_system_site_packages; then
+    if _venv_has_system_site_packages &&
+        _compatible_base_python "${REPO_DIR}/.venv/bin/python" >/dev/null; then
         return 0
     fi
 
     if [ -d "${REPO_DIR}/.venv" ]; then
-        echo "Existing uv environment lacks system-site-package access; recreating .venv..."
+        echo "Existing uv environment is incompatible with the firmware; recreating .venv..."
         rm -rf "${REPO_DIR}/.venv"
     fi
     "${UV_BIN}" venv --system-site-packages
@@ -233,6 +256,13 @@ ensure_uv_venv() {
 sync_uv_project() {
     resolve_uv_bin
     cd "${REPO_DIR}"
+    local python
+    python="${1:-}"
+    if [ -z "$python" ]; then
+        python="$(_compatible_base_python "${REPO_DIR}/.venv/bin/python")" ||
+            python="$(_compatible_base_python /usr/bin/python3)" || python=3.13
+    fi
+    local -x UV_PYTHON="$python"
 
     local attempt
     local delay
@@ -240,9 +270,11 @@ sync_uv_project() {
     local package
     local status
     local uv_output
-    uv_output="$(mktemp)"
 
     ensure_uv_venv || return $?
+    _install_native_dbus_if_needed || return $?
+
+    uv_output="$(mktemp)"
 
     max_attempts="${UV_SYNC_MAX_ATTEMPTS:-3}"
     if ! [[ "${max_attempts}" =~ ^[0-9]+$ ]] || [ "${max_attempts}" -lt 1 ]; then
@@ -302,6 +334,8 @@ setup_uv_project() {
 refresh_uv_project() {
     local status
     local venv_backup=""
+    local previous_python
+    previous_python="$(_compatible_base_python "${REPO_DIR}/.venv/bin/python")" || previous_python=""
 
     resolve_uv_bin
     select_uv_default_index
@@ -315,11 +349,12 @@ refresh_uv_project() {
     if [ -d "${REPO_DIR}/.venv" ]; then
         venv_backup="${REPO_DIR}/.venv.previous.$$"
         if ! mv "${REPO_DIR}/.venv" "${venv_backup}"; then
-            venv_backup=""
-            rm -rf "${REPO_DIR}/.venv"
+            restore_uv_lock
+            trap - RETURN INT TERM
+            return 1
         fi
     fi
-    sync_uv_project
+    sync_uv_project "$previous_python"
     status=$?
     if [ "${status}" -eq 0 ]; then
         verify_uv_python_packages

@@ -34,12 +34,7 @@ The `.dartsnut_backend.json` metadata file beside an app that declares its id,
 type, name and version; authoritative over any packaged `conf.json`.
 _Avoid_: Config, manifest.
 
-**Shared runtime**:
-The single Node installation on a device that runs every Scratch (`.sb3`) game,
-owned by the firmware rather than by any one app.
-_Avoid_: Engine, interpreter, VM.
-
-**Runtime install**:
-Fetching the shared runtime's packages for the firmware and Node version on the
-device. Happens on the first launch of a Scratch game, never at boot.
-_Avoid_: Provisioning, setup, deployment.
+**Scratch app**:
+A game or widget published as a Scratch 3 project and run by the Dartsnut
+Scratch engine. Its app type still determines where and how it appears.
+_Avoid_: Scratch as a third app type.

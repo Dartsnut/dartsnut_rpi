@@ -157,6 +157,46 @@ def test_heartbeat_expiry_restores_production_and_retains_logs(tmp_path, monkeyp
     )
 
 
+@pytest.mark.parametrize("expire", [False, True])
+@pytest.mark.parametrize("same_session", [False, True])
+def test_slow_replacement_setup_allows_active_preview_to_end(tmp_path, monkeypatch, expire, same_session):
+    from concurrent.futures import ThreadPoolExecutor
+
+    clock = [0.0]
+    manager, process, factory, callbacks = _manager(tmp_path, monkeypatch, monotonic=lambda: clock[0])
+    sid = "session-1" if same_session else "session-2"
+    replacement = tmp_path / "apps" / ".sideload" / sid / "replacement" / "main.py"
+    replacement.parent.mkdir(parents=True)
+    replacement.write_text("pass\n")
+    preparing, release = threading.Event(), threading.Event()
+
+    def slow_setup(*_):
+        preparing.set()
+        release.wait()
+        return same_session
+
+    manager._ensure_venv = slow_setup
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        replaced = pool.submit(manager.start, session_id=sid, app_id="replacement")
+        try:
+            assert preparing.wait(2)
+            clock[0] = HEARTBEAT_EXPIRY_SECONDS
+            stopped = (pool.submit(manager.check_expiry) if expire
+                       else pool.submit(manager.stop, "session-1"))
+            assert stopped.result(timeout=2)
+            assert manager.is_active() is False
+            assert process.poll() is not None
+            assert not factory.items
+            assert callbacks == ["suspend", "restore"]
+            assert replacement.is_file()
+        finally:
+            release.set()
+        error = "session ended during setup" if same_session else "failed to prepare app environment"
+        with pytest.raises(SideloadError, match=error):
+            replaced.result(timeout=2)
+    assert replacement.exists() == (not same_session)
+
+
 def test_upload_is_local_and_does_not_touch_production_config(tmp_path):
     apps = tmp_path / "apps"
     apps.mkdir()
@@ -260,14 +300,7 @@ def test_update_params_keeps_staged_files_and_active_session(tmp_path, monkeypat
 
 
 def test_start_replacing_an_active_session_keeps_its_payload(tmp_path, monkeypatch):
-    """Restarting a session must not require re-uploading the program.
-
-    _start_locked stops the previous session before checking the venv. Teardown
-    used to delete apps/.sideload/<sid>/ along with the runtime state, so the
-    start that followed validated a directory it had just removed and failed with
-    "failed to prepare app environment" -- which is what happened on hardware
-    every time a running session was replaced.
-    """
+    """A successful same-session start survives the outgoing process observer."""
     manager, first_process, _factory, _callbacks = _manager(tmp_path, monkeypatch)
 
     # Each launch needs a live process: the shared helper hands every popen the
@@ -278,7 +311,7 @@ def test_start_replacing_an_active_session_keeps_its_payload(tmp_path, monkeypat
     manager._popen = lambda *_a, **_k: fresh
     monkeypatch.setattr(
         "runtime.sideload_session.terminate_process_group",
-        lambda pid: first_process.exit() if pid == first_process.pid else None,
+        lambda pid: (first_process if pid == first_process.pid else fresh).exit(),
     )
 
     app = tmp_path / "apps" / ".sideload" / "session-1" / "demo"
@@ -311,115 +344,30 @@ def test_start_after_a_plain_stop_requires_a_new_upload(tmp_path, monkeypatch):
         raise AssertionError("start accepted a session whose payload was removed")
 
 
-def test_replacement_start_survives_the_old_process_exit_observer(tmp_path, monkeypatch):
-    """The old session's exit watcher must not delete the replacement's payload.
-
-    Terminating the previous process wakes its _watch_process thread, which calls
-    _finish() with no keep_payload flag. On hardware that thread removed the staged
-    files after the replacement start had already validated them, so the game died
-    with "Could not open the default X display" -- its directory was gone. The
-    session is flagged before the kill so the observer preserves the files.
-    """
-    manager, first, _factory, _callbacks = _manager(tmp_path, monkeypatch)
-
-    fresh = FakeProcess()
-    fresh.pid = 4243
-    manager._popen = lambda *_a, **_k: fresh
-    monkeypatch.setattr(
-        "runtime.sideload_session.terminate_process_group",
-        lambda pid: first.exit() if pid == first.pid else None,
-    )
-
+def test_failed_replacement_start_leaves_the_active_preview_running(tmp_path, monkeypatch):
+    manager, process, factory, callbacks = _manager(tmp_path, monkeypatch)
     app = tmp_path / "apps" / ".sideload" / "session-1" / "demo"
+    segment = next(iter(factory.items.values()))
+    segment.buf[1:] = Image.new("RGB", (64, 32), "red").tobytes()
+    segment.buf[0] = 0
 
-    # Simulate the observer winning the race: run _finish on the old session the
-    # way _watch_process would, after the flag has been set.
-    previous = manager._active
-    previous.keep_payload = True
-    manager._finish(previous, reason="process_exited", exit_code=-9)
+    def fail_spawn(*_args, **_kwargs):
+        raise OSError("unable to start preview")
 
-    assert app.is_dir(), "observer deleted the payload the replacement needs"
-
-    result = manager.start(session_id="session-1", app_id="demo", size=[64, 32])
-    assert result["message"] == "Success"
-    assert (app / "main.py").is_file()
-    manager.stop("session-1")
-
-
-def test_a_scratch_payload_is_refused_while_the_runtime_is_not_ready(tmp_path, monkeypatch):
-    """The sideload path is not a way around the runtime launch gate.
-
-    A Scratch payload runs on the shared Node runtime, so a sideload start used
-    to launch one against a missing or half-installed runtime and fail deep
-    inside Node with "Could not locate the bindings file". The regular game path
-    already refuses this; the sideload path must too.
-    """
-    import zipfile
-
-    from runtime import sideload_session, scratch_runtime
-
-    app = tmp_path / "apps" / ".sideload" / "session-1" / "demo"
-    app.mkdir(parents=True)
-    # A payload the firmware recognises as Scratch: one .sb3 with project.json.
-    with zipfile.ZipFile(app / "game.sb3", "w") as archive:
-        archive.writestr("project.json", json.dumps({"targets": [{"isStage": True}]}))
-
-    started: list[str] = []
-    monkeypatch.setattr(
-        "runtime.sideload_session.terminate_process_group", lambda _pid: None
-    )
-
-    def _popen(*_a, **_k):
-        started.append("popen")
-        return FakeProcess()
-
-    monkeypatch.setattr(scratch_runtime, "is_installed", lambda: False)
-    monkeypatch.setattr(scratch_runtime, "node_abi", lambda: "115")
-    installs: list[str] = []
-    monkeypatch.setattr(
-        scratch_runtime, "start_install_async", lambda **kwargs: installs.append("install") or True
-    )
-    manager = SideloadSessionManager(
-        apps_dir=str(tmp_path / "apps"),
-        popen=_popen,
-        ensure_venv=lambda _app_path, _app_type: True,
-        start_watchdog=False,
-    )
-
-    with pytest.raises(SideloadError) as excinfo:
-        manager.start(session_id="session-1", app_id="demo")
-
-    assert "not ready" in str(excinfo.value)
-    assert started == [], "the runner must not be launched"
-    # The phone user has no display to wait on, so the session fails fast and the
-    # install runs meanwhile for the retry.
-    assert installs == ["install"]
-
-
-def test_a_device_without_node_does_not_start_a_sideload_install(tmp_path, monkeypatch):
-    import zipfile
-
-    from runtime import sideload_session, scratch_runtime
-
-    app = tmp_path / "apps" / ".sideload" / "session-1" / "demo"
-    app.mkdir(parents=True)
-    with zipfile.ZipFile(app / "game.sb3", "w") as archive:
-        archive.writestr("project.json", json.dumps({"targets": [{"isStage": True}]}))
-
-    monkeypatch.setattr(scratch_runtime, "is_installed", lambda: False)
-    monkeypatch.setattr(scratch_runtime, "node_abi", lambda: "")
-    installs: list[str] = []
-    monkeypatch.setattr(
-        scratch_runtime, "start_install_async", lambda **kwargs: installs.append("install") or True
-    )
-    manager = SideloadSessionManager(
-        apps_dir=str(tmp_path / "apps"),
-        popen=lambda *_a, **_k: FakeProcess(),
-        ensure_venv=lambda _app_path, _app_type: True,
-        start_watchdog=False,
-    )
-
-    with pytest.raises(SideloadError):
-        manager.start(session_id="session-1", app_id="demo")
-
-    assert installs == [], "no Node means the install cannot succeed"
+    manager._popen = fail_spawn
+    try:
+        with pytest.raises(SideloadError, match="unable to start preview"):
+            manager.start(session_id="session-1", app_id="demo")
+        assert manager.logs("session-1")["running"]
+        assert (app / "main.py").is_file()
+        assert process.poll() is None
+        assert factory.items == {segment.name: segment}
+        display = FakeDisplay()
+        manager.render(display)
+        assert display.frame.getpixel((0, 128)) == (255, 0, 0)
+        assert callbacks == ["suspend"]
+    finally:
+        manager.stop("session-1")
+    assert not factory.items
+    assert not app.exists()
+    assert callbacks == ["suspend", "restore"]

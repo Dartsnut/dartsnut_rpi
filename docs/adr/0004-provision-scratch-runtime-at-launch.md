@@ -1,6 +1,6 @@
 # Provision the Scratch runtime at launch, not at boot
 
-**Status:** accepted
+**Status:** Superseded for new releases by [ADR 0006](0006-use-dartsnut-scratch-engine.md).
 
 Launching a Scratch (`.sb3`) game used to require a shared Node runtime that was
 installed in the background at boot and retried until it succeeded. Every device

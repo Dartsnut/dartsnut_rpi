@@ -3,6 +3,8 @@ import subprocess
 from pathlib import Path
 
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 UV_ENV_SCRIPT = REPO_ROOT / "scripts" / "uv_env.sh"
 UPDATE_SCRIPT = REPO_ROOT / "update.sh"
@@ -27,7 +29,11 @@ def _write_fake_project(tmp_path: Path, uv_script: str) -> Path:
     )
     (repo / "uv.lock").write_text("canonical lock\n", encoding="utf-8")
     uv = repo / "uv"
-    uv.write_text(uv_script, encoding="utf-8")
+    uv.write_text(uv_script.replace("\n", "\n" + '''if [ "$1" = "venv" ]; then
+    mkdir -p .venv/bin
+    ln -sf "${TEST_NEW_PYTHON:-/usr/bin/python3}" .venv/bin/python
+fi
+''', 1), encoding="utf-8")
     uv.chmod(0o755)
     return repo
 
@@ -112,6 +118,61 @@ exit 3
         "run python -c import dbus",
         "run python -c import gi",
     ]
+
+
+@pytest.mark.parametrize("minor", [11, 12, 13, 14])
+def test_refresh_selects_a_compatible_python(tmp_path: Path, minor: int) -> None:
+    repo = _write_fake_project(
+        tmp_path,
+        '''#!/bin/sh
+if [ "$1" = "venv" ]; then
+    printf '%s\\n' "$UV_PYTHON" > "$UV_CALL_LOG"
+fi
+''',
+    )
+    python = repo / ".venv" / "bin" / "python"
+    python.parent.mkdir(parents=True)
+    base = tmp_path / f"python3.{minor}"
+    python.write_text(f'#!/bin/sh\n' + (f'printf "%s\\n" "{base}"\n' if minor >= 13 else 'exit 1\n'))
+    python.chmod(0o755)
+    log = tmp_path / "uv.log"
+
+    result = _run_refresh(repo, log)
+
+    assert result.returncode == 0, result.stderr
+    if minor >= 13:
+        assert log.read_text().strip() == str(base)
+    else:
+        assert log.read_text().strip() in {"3.13", "/usr/bin/python3"}
+
+
+def test_failed_native_binding_setup_keeps_the_previous_environment(tmp_path: Path) -> None:
+    repo = _write_fake_project(
+        tmp_path,
+        '''#!/bin/sh
+if [ "$1" = "pip" ]; then
+    printf '%s\\n' "$*" > "$UV_CALL_LOG"
+    exit 9
+fi
+''',
+    )
+    old_venv = repo / ".venv"
+    old_venv.mkdir()
+    (old_venv / "previous").touch()
+    python = tmp_path / "managed-python"
+    python.write_text("#!/bin/sh\nexit 1\n")
+    python.chmod(0o755)
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    for name in ("cc", "pkg-config"):
+        (tools / name).symlink_to("/usr/bin/true")
+    log = tmp_path / "uv.log"
+
+    result = _run_refresh(repo, log, {"TEST_NEW_PYTHON": str(python), "PATH": f"{tools}:{os.environ['PATH']}"})
+
+    assert result.returncode == 9
+    assert log.read_text().split()[-1] == "dbus-python==1.4.0"
+    assert (old_venv / "previous").exists()
 
 
 def test_refresh_uv_project_cleans_corrupt_wheel_cache_and_retries(tmp_path: Path) -> None:

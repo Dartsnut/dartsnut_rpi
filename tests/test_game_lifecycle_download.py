@@ -398,7 +398,7 @@ def test_download_game_file_installs_archive_into_game_id_folder(monkeypatch, tm
 
     monkeypatch.setattr(game_lifecycle.subprocess, "run", _run)
     monkeypatch.setattr(
-        game_lifecycle, "ensure_app_venv", lambda game_id: game_id == "chess"
+        game_lifecycle, "ensure_app_venv", lambda game_id, **_kwargs: game_id == "chess"
     )
 
     assert game_lifecycle._download_game_file(

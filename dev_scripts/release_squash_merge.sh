@@ -38,13 +38,9 @@ ALLOWLIST=(
   .gitattributes
   .gitignore
   README.md
-  # Conveyed with the device tree: ADR 0001 requires the AGPL text and the
-  # notices to ship alongside the bundled runtime, and ADR 0002 grants MIT
-  # through LICENSE. Stripping them from a release that ships AGPL code would
-  # be a compliance regression, not a size saving.
   LICENSE
-  THIRD_PARTY_NOTICES.md
   LICENSE-AGPL-3.0.txt
+  THIRD_PARTY_NOTICES.md
   uv
   uv.sha256
   main.py
@@ -77,7 +73,6 @@ ALLOWLIST=(
   DartsnutRGBMatrix
   services/dartsnut_matrix.service
   services/dartsnut_python.service
-  services/dartsnut_xvfb.service
   services/dartsnut_mcp.service
   services/dartsnut_watchdog.service
   services/dartsnut_update_repair.service
@@ -91,6 +86,15 @@ ALLOWLIST=(
   system-packages.txt
   scripts
   upgrade_state.py
+)
+
+# The prior release added these under allowlisted directories. A squash can
+# retain release-only files when the merge base predates their introduction.
+RETIRED_SCRATCH_PATHS=(
+  core/app_defaults/sb3_main.py
+  core/app_defaults/sb3_pyproject.toml
+  runtime/scratch
+  runtime/scratch_runtime.py
 )
 
 # Top-level folders intentionally stripped from release commits. Dry-run warnings
@@ -258,6 +262,12 @@ require_allowlist_paths_exist() {
 is_allowlisted_path() {
   local path="$1"
   local allowed
+  local retired
+  for retired in "${RETIRED_SCRATCH_PATHS[@]}"; do
+    if [[ "${path}" == "${retired}" || "${path}" == "${retired}/"* ]]; then
+      return 1
+    fi
+  done
   for allowed in "${ALLOWLIST[@]}"; do
     if [[ "${path}" == "${allowed}" || "${path}" == "${allowed}/"* ]]; then
       return 0
@@ -310,7 +320,6 @@ warn_added_paths_outside_allowlist() {
 }
 
 stage_allowlist_only() {
-  local p
   log "clearing index and staging allowlist only"
   log "note: following 'rm' lines are git rm --cached (index only); files remain on disk"
   # Unstage squash result, keep merged working tree.
@@ -319,9 +328,7 @@ stage_allowlist_only() {
   while IFS= read -r -d '' f; do
     git rm -f --cached -- "${f}" >/dev/null 2>&1 || true
   done < <(git ls-files -z)
-  for p in "${ALLOWLIST[@]}"; do
-    git add -- "${p}"
-  done
+  git add -- "${ALLOWLIST[@]}" "${RETIRED_SCRATCH_PATHS[@]/#/:!}"
 }
 
 assert_index_excludes_supabase_trees() {

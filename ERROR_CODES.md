@@ -156,31 +156,16 @@ Individual error codes are still maintained for programmatic error handling and 
 
 The device logs the app id and the `uv` stderr and shows
 `FAILED TO RESET ENVIRONMENT` on the display. The environment is reset at most
-once per launch, and widgets at most three times per boot.
+once per launch, and widgets at most three times per boot. First-time Scratch
+setup also requires a compatible Python and access to fetch any uncached
+dependencies. After reconnecting, retry the same app.
 
 ---
 
-### 1010 - GAME_ENGINE_SETUP_FAILED
+### 1010 - GAME_ENGINE_SETUP_FAILED (legacy)
 
-**Description:** Unable to install the shared runtime a Scratch (`.sb3`) game
-needs.
-
-**Common Causes:**
-- The device is offline or cannot reach the npm registry
-- `npm ci` failed against the pinned `package-lock.json`
-- The arm64 prebuild for `gl`/`canvas` could not be downloaded and the
-  compiler fallback (`build-essential`) is missing
-- Insufficient disk space (~650 MB peak during an install)
-
-**Example Scenarios:**
-- Launching a Scratch game on a device that has never had network
-- A firmware update that changed the runner sources on a device whose network
-  dropped before the rebuild finished
-
-The device logs the `npm` stderr and shows `FAILED TO SETUP SCRATCH` on the
-display. The install is retried on a backoff (5s, 15s, 30s, 60s, 120s) before
-the failure is reported, and the next launch starts a fresh cycle. A device with
-no Node at all cannot recover and shows `GAME UNAVAILABLE` instead.
+Reserved for earlier firmware releases that used the shared Scratch runtime.
+Scratch apps use the same environment setup and retry path as other apps.
 
 ---
 

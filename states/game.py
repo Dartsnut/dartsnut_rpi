@@ -68,10 +68,8 @@ class GameSelectState(BaseState):
                         present()
                 game = ctx.start_game_process(gid, ctx)
                 if game is not None:
-                    if game.get("reset_pending") or game.get("runtime_setup_pending"):
-                        # Environment reset or runtime install runs in the
-                        # background and relaunches via ctx.start_game; stay on
-                        # the picker meanwhile.
+                    if game.get("reset_pending"):
+                        # The display loop relaunches after the background reset.
                         ctx.display.update_frame_buffer(assets.create_loading_image())
                         present = getattr(ctx.display, "present", None)
                         if callable(present):

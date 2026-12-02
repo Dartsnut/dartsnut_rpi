@@ -1,6 +1,6 @@
 # ADR 0001 — Accept AGPL-3.0 for the bundled Scratch 3 runtime
 
-- **Status:** Accepted
+- **Status:** Superseded for new releases by [ADR 0006](0006-use-dartsnut-scratch-engine.md). Earlier distributions retain their obligations.
 - **Date:** 2026-11-02
 - **Deciders:** Dartsnut engineering
 

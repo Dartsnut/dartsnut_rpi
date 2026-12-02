@@ -35,6 +35,7 @@ from core.app_env import (
 )
 from core.app_metadata import read_app_metadata, resolve_app_metadata, write_app_metadata
 from core.retry import retry_with_backoff
+from core.scratch_payload import find_project_file, is_scratch_payload, uses_scratch_engine
 from domain.app_context import AppContext
 from runtime.api_token_store import build_api_headers
 from runtime.snackbar_display import (
@@ -179,11 +180,17 @@ def _download_app_once(widget_id: str, url: str, md5: str, download_info: dict |
             os.remove(download_path)
             return False
         try:
-            install_app_tarball(download_path, str(widget_id))
+            widget_path = install_app_tarball(download_path, str(widget_id))
         except Exception:
             return False
         if isinstance(download_info, dict):
             write_app_metadata(widget_id, _widget_metadata_from_download_info(widget_id, download_info))
+        if uses_scratch_engine(widget_path):
+            # A replacement payload gets a fresh environment-reset budget.
+            _widget_environment_reset_last_attempt.pop(widget_id, None)
+            _widget_environment_reset_attempts.pop(widget_id, None)
+            _widget_environment_reset_reported.discard(widget_id)
+            return True  # Prepare the Scratch environment when the page opens.
         if not ensure_app_venv_after_extract(download_path, url=url, app_id=str(widget_id)):
             _log.warning("download_app: venv setup failed for url=%s", url)
             return False
@@ -362,60 +369,77 @@ def restart_widget_process(
     widget_entry: dict, page: dict, widget_index: int
 ) -> None:
     """Restart a widget process (e.g. after update)."""
+    _start_installed_widget(widget_entry, page, widget_index)
+
+
+def _start_installed_widget(
+    widget_entry: dict, page: dict, widget_index: int, *, force_download: bool = False
+) -> None:
     widget = widget_entry.get("widget")
     if not widget:
         return
     widget_id = widget.get("id")
     if widget_id == "0":
         return
-    widget_path = os.path.join(os.getcwd(), "apps", widget_id)
+    widget_path = app_dir(widget_id)
     if not os.path.isdir(widget_path):
-        _request_missing_widget_download(widget_id)
+        _request_missing_widget_download(widget_id, force=force_download)
         return
-    if resolve_app_metadata(widget_id).get("type") != "widget":
+    scratch = is_scratch_payload(widget_path)
+    metadata = read_app_metadata(widget_id) if scratch else resolve_app_metadata(widget_id)
+    if metadata.get("type") != "widget" or (scratch and metadata.get("id") != widget_id):
         _log.error("widget: refusing launch %s: missing or invalid widget sidecar", widget_id)
         return
     # Reset a stale environment in the background instead of skipping: the next
     # render pass relaunches once it is ready. Throttled because the widget loop
     # retries a process-less widget every frame.
     if not app_venv_ready(widget_id):
-        _request_widget_environment_reset(widget_id)
+        if not scratch or not force_download:  # Page construction also visits inactive pages.
+            _request_widget_environment_reset(widget_id)
         return
+    if widget_entry.get("shm") is not None:
+        _kill_widget_process(widget_entry, widget_id, "restarting")
+    shm = None
     try:
-        page_uuid = page["uuid"]
-        shm_name = f"widget_{page_uuid}_{widget_index}_shm"
-        shm_size = (widget["position"][2] - widget["position"][0] + 1) * (
-            widget["position"][3] - widget["position"][1] + 1
-        ) * 3 + 1
-        for name in [shm_name]:
-            try:
-                existing = shared_memory.SharedMemory(name=name)
-                existing.close()
-                shared_memory.SharedMemory(name=name).unlink()
-            except FileNotFoundError:
-                pass
-            except FileExistsError:
-                shared_memory.SharedMemory(name=name).unlink()
-        shm = shared_memory.SharedMemory(name=shm_name, create=True, size=shm_size)
+        x0, y0, x1, y1 = widget["position"]
+        width, height = x1 - x0 + 1, y1 - y0 + 1
+        shm_name = f"widget_{page['uuid']}_{widget_index}_shm"
+        args = [
+            "--shm", shm_name,
+            "--data-store", get_user_data_store_path(widget_id),
+        ]
+        if scratch:
+            scratch_project = find_project_file(widget_path)
+            command = app_python_command(
+                widget_id, "-I", "main.py", "--sb3", scratch_project,
+                "--widget-size", str(width), str(height), *args,
+            )
+        else:
+            fields = process_widget_fields(widget_id, widget["fields"])
+            command = app_python_command(widget_id, "main.py", "--params", json.dumps(fields), *args)
+        try:
+            existing = shared_memory.SharedMemory(name=shm_name)
+            existing.close()
+            existing.unlink()
+        except FileNotFoundError:
+            pass
+        shm = shared_memory.SharedMemory(name=shm_name, create=True, size=1 + width * height * 3)
         shm.buf[0] = 1
-        command = app_python_command(widget_id, "main.py")
-        command.extend(
-            ["--params", json.dumps(process_widget_fields(widget_id, widget["fields"]))]
-        )
-        command.extend(["--shm", shm_name])
-        command.extend(["--data-store", get_user_data_store_path(widget_id)])
         process = subprocess.Popen(
             command,
-            cwd=app_dir(widget_id),
+            cwd=widget_path,
             **subprocess_launch_kwargs(),
         )
         widget_entry["process"] = process
         widget_entry["shm"] = shm
         widget_entry["loading"] = True
         widget_entry["has_small_widget"] = None
-        _log.info("widget: restarted process id=%s pid=%s", widget_id, process.pid)
+        _log.info("widget: started process id=%s pid=%s", widget_id, process.pid)
     except Exception as e:
-        _log.error("Error restarting widget %s: %s", widget_id, e)
+        if shm is not None:
+            shm.close()
+            shm.unlink()
+        _log.error("Error starting widget %s: %s", widget_id, e)
 
 
 def _normalize_pages_list(pages_in: list) -> list[dict]:
@@ -453,7 +477,7 @@ def try_soft_apply_remote_supabase_pages(ctx: AppContext, new_pages: list) -> bo
     Returns True to skip full soft reload when:
     - UI is in widget mode (a page may be visible).
     - Content page UUIDs match the snapshot in the same order (synthetic ``0`` tail ignored).
-    - Per-widget ``id`` / ``position`` / ``fields`` changes kill stale processes; the
+    - Per-widget ``id`` / ``position`` / Python app ``fields`` changes kill stale processes;
       active page's changed widgets are restarted immediately.
     """
     if ctx.state_str != "widget" or not ctx.pages:
@@ -508,6 +532,10 @@ def try_soft_apply_remote_supabase_pages(ctx: AppContext, new_pages: list) -> bo
                 if _widget_config_fingerprint(inner) == _widget_config_fingerprint(new_w):
                     continue
                 old_id = str(inner.get("id") or "")
+                if (inner.get("id") == new_w.get("id") and inner.get("position") == new_w.get("position")
+                        and old_id and old_id != "0" and is_scratch_payload(app_dir(old_id))):
+                    widget_entry["widget"] = copy.deepcopy(new_w)
+                    continue
                 _kill_widget_process(
                     widget_entry, old_id, "supabase pages widget config change"
                 )
@@ -580,14 +608,17 @@ def _request_widget_environment_reset(widget_id: str) -> bool:
 
     def on_done(success: bool) -> None:
         dismiss_snackbar(token[0])
-        if not success:
-            _log.warning("widget: environment reset failed widget_id=%s", widget_id)
-            # One snackbar per widget per boot keeps a broken app from spamming
-            # the screen on every page visit.
-            if widget_id not in _widget_environment_reset_reported:
-                _widget_environment_reset_reported.add(widget_id)
-                show_snackbar(FAILED_TO_RESET_ENVIRONMENT_MESSAGE, error=True)
-
+        if success:
+            _widget_environment_reset_last_attempt.pop(widget_id, None)
+            _widget_environment_reset_attempts.pop(widget_id, None)
+            _widget_environment_reset_reported.discard(widget_id)
+            return
+        _log.warning("widget: environment reset failed widget_id=%s", widget_id)
+        # One snackbar per widget per boot keeps a broken app from spamming
+        # the screen on every page visit.
+        if widget_id not in _widget_environment_reset_reported:
+            _widget_environment_reset_reported.add(widget_id)
+            show_snackbar(FAILED_TO_RESET_ENVIRONMENT_MESSAGE, error=True)
     return reset_app_environment_async(widget_id, on_start=on_start, on_done=on_done)
 
 
@@ -637,90 +668,15 @@ def start_page_process(page: dict) -> dict:
                 _log.error("Error starting default widget: %s", e)
                 widgets.append(fallback_entry)
             continue
-        widget_path = os.path.join(os.getcwd(), "apps", widget["id"])
-        if not os.path.isdir(widget_path):
-            _request_missing_widget_download(widget["id"], force=True)
-            widgets.append(
-                {
-                    "process": None,
-                    "shm": None,
-                    "widget": widget,
-                    "loading": False,
-                    "has_small_widget": None,
-                }
-            )
-            continue
-        if resolve_app_metadata(widget["id"]).get("type") != "widget":
-            _log.error("widget: refusing launch %s: missing or invalid widget sidecar", widget["id"])
-            widgets.append(
-                {"process": None, "shm": None, "widget": widget, "loading": False, "has_small_widget": None}
-            )
-            continue
-        # Reset a stale environment in the background; the widget relaunches on a
-        # later render pass once it is ready.
-        if not app_venv_ready(widget["id"]):
-            _request_widget_environment_reset(widget["id"])
-            widgets.append(
-                {
-                    "process": None,
-                    "shm": None,
-                    "widget": widget,
-                    "loading": False,
-                    "has_small_widget": None,
-                }
-            )
-            continue
-        if os.path.isdir(widget_path):
-            page_uuid = page["uuid"]
-            shm_name = f"widget_{page_uuid}_{widget_index}_shm"
-            shm_size = (widget["position"][2] - widget["position"][0] + 1) * (
-                widget["position"][3] - widget["position"][1] + 1
-            ) * 3 + 1
-            try:
-                existing = shared_memory.SharedMemory(name=shm_name)
-                existing.close()
-                shared_memory.SharedMemory(name=shm_name).unlink()
-            except (FileNotFoundError, FileExistsError):
-                pass
-            try:
-                shm = shared_memory.SharedMemory(name=shm_name, create=True, size=shm_size)
-                shm.buf[0] = 1
-                command = app_python_command(widget["id"], "main.py")
-                command.extend(
-                    [
-                        "--params",
-                        json.dumps(process_widget_fields(widget["id"], widget["fields"])),
-                        "--shm",
-                        shm_name,
-                        "--data-store",
-                        get_user_data_store_path(widget["id"]),
-                    ]
-                )
-                process = subprocess.Popen(
-                    command,
-                    cwd=app_dir(widget["id"]),
-                    **subprocess_launch_kwargs(),
-                )
-                widgets.append(
-                    {
-                        "process": process,
-                        "shm": shm,
-                        "widget": widget,
-                        "loading": True,
-                        "has_small_widget": None,
-                    }
-                )
-            except Exception as e:
-                _log.error("Error starting widget %s: %s", widget["id"], e)
-                widgets.append(
-                    {
-                        "process": None,
-                        "shm": None,
-                        "widget": widget,
-                        "loading": False,
-                        "has_small_widget": None,
-                    }
-                )
+        widget_entry = {
+            "process": None,
+            "shm": None,
+            "widget": widget,
+            "loading": False,
+            "has_small_widget": None,
+        }
+        _start_installed_widget(widget_entry, page, widget_index, force_download=True)
+        widgets.append(widget_entry)
     img = Image.new("RGB", (128, 160), (0, 0, 0))
     for w in widgets:
         try:

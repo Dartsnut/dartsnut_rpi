@@ -17,7 +17,7 @@ def test_download_app_installs_into_widget_id_and_writes_backend_metadata(monkey
     monkeypatch.setattr(
         wl,
         "install_app_tarball",
-        lambda tar, app_id: installed.append((tar, app_id)) or str(tmp_path / "apps" / app_id),
+        lambda tar, app_id, **_: installed.append((tar, app_id)) or str(tmp_path / "apps" / app_id),
     )
     monkeypatch.setattr(
         wl,
@@ -53,7 +53,7 @@ def test_download_app_retries_on_transient_wget_failure(monkeypatch, tmp_path):
     monkeypatch.setattr(
         wl, "ensure_app_venv_after_extract", lambda tar, url=None, app_id=None: True
     )
-    monkeypatch.setattr(wl, "install_app_tarball", lambda tar, app_id: str(tmp_path / "apps" / app_id))
+    monkeypatch.setattr(wl, "install_app_tarball", lambda tar, app_id, **_: str(tmp_path / "apps" / app_id))
 
     download_path = tmp_path / "downloads" / "mygame.tar.gz"
     attempts = {"wget": 0}
@@ -88,7 +88,7 @@ def test_download_app_fails_when_venv_setup_fails(monkeypatch, tmp_path):
     monkeypatch.setattr(
         wl,
         "install_app_tarball",
-        lambda *_args: str(tmp_path / "apps" / "clock"),
+        lambda *_args, **_kwargs: str(tmp_path / "apps" / "clock"),
     )
     monkeypatch.setattr(
         wl, "ensure_app_venv_after_extract", lambda *_args, **_kwargs: False

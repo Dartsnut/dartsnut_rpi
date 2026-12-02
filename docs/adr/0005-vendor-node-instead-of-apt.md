@@ -1,6 +1,6 @@
 # Vendor Node instead of installing it from apt
 
-**Status:** accepted
+**Status:** Superseded for new releases by [ADR 0006](0006-use-dartsnut-scratch-engine.md).
 
 A firmware update that added the Scratch runtime to `system-packages.txt` took
 **17 minutes** on a real device (2.1.1 → 2.2.0, measured 14:55–15:12). The cause

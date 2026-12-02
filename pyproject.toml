@@ -3,7 +3,7 @@ name = "dartsnut-rpi"
 version = "2.2.1"
 license = "MIT"
 license-files = ["LICENSE"]
-requires-python = ">=3.11"
+requires-python = ">=3.13"
 dependencies = [
     "bluezero==0.9.1",
     "fastapi==0.135.1",

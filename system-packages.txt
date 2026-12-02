@@ -8,7 +8,6 @@ libdbus-1-dev
 python3-dbus
 libbluetooth-dev
 libgl1
-xvfb
 libsdl2-dev
 libgpiod-dev
 gpiod

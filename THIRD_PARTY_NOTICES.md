@@ -90,11 +90,19 @@ reading is that the importing program is a derivative; the aggressive reading
 is that dynamic import is mere aggregation. This is disclosed rather than
 silently inherited. See `docs/adr/0002-license-policy.md` for the options.
 
-## Scratch 3 runtime (AGPL-3.0, only if a Scratch runtime is bundled)
+## Optional Scratch engine
 
-When this firmware bundles the Scratch 3 runtime (`@scratch/scratch-vm`,
-`@scratch/scratch-render`, `@scratch/scratch-storage`,
-`@scratch/scratch-svg-renderer`), the following applies.
+The firmware installs `pydartsnut-scratch==0.2.0` on demand in Scratch app
+environments. It is a separate Dartsnut distribution and resolves its own
+dependencies, including skia-python, numpy and pydartsnut. See each package’s
+distribution for notices and license terms.
+
+## Historical Scratch 3 runtime notices (AGPL-3.0)
+
+Earlier firmware releases used the official Node-based Scratch 3 runtime.
+The current release uses the Dartsnut engine and does not distribute those
+packages. The following notices still apply to the corresponding earlier
+releases and any legacy copies still on devices.
 
 | Component | Version | License |
 |---|---|---|

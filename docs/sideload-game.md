@@ -6,6 +6,14 @@ nav_order: 3
 
 # Sideload a Game to `apps/` and Launch It
 
+This guide covers Python apps copied directly into `apps/`. For Scratch games
+and widgets, upload the `.sb3` project through the companion preview or app
+download flow. The firmware supplies its own launcher and app environment.
+See the [Scratch project guide](scratch-games.md).
+
+Start a new preview session to upload changed files. The active session can
+restart its prepared project offline. Scratch previews ignore parameter updates.
+
 This guide shows how to:
 
 1. SSH into the machine

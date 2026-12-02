@@ -208,3 +208,23 @@ def test_removed_widget_region_stays_cleared_in_cached_page():
     result = Image.frombytes("RGB", (128, 160), bytes(page["framebuffer"]))
     assert result.getpixel((64, 64)) == (0, 0, 0)
     assert result.getpixel((0, 128)) == (0, 128, 0)
+
+
+def test_loading_mini_widget_does_not_overpaint_running_neighbor():
+    scratch = {"widget": {"id": "scratch", "position": [0, 128, 63, 159]}}
+    neighbor_frame = Image.new("RGB", (64, 32), "green")
+    neighbor = {
+        "process": object(),
+        "shm": _Shm(64, 32),
+        "widget": {"id": "neighbor", "position": [64, 128, 127, 159]},
+        "loading": False,
+    }
+    neighbor["shm"].buf[1:] = neighbor_frame.tobytes()
+    neighbor["shm"].buf[0] = 0
+    page = {"framebuffer": bytearray(128 * 160 * 3), "widgets": [neighbor, scratch]}
+
+    update_widget_page_framebuffer(page, _Assets())
+
+    frame = Image.frombytes("RGB", (128, 160), bytes(page["framebuffer"]))
+    assert frame.getpixel((32, 144)) == (255, 255, 0)
+    assert frame.crop((64, 128, 128, 160)).getcolors() == [(64 * 32, (0, 128, 0))]

@@ -224,9 +224,9 @@ def test_download_app_reports_venv_setup_failure(tmp_path, monkeypatch):
     monkeypatch.setattr(
         fops,
         "install_app_tarball",
-        lambda *_args: str(tmp_path / "apps" / "chess"),
+        lambda *_args, **_kwargs: str(tmp_path / "apps" / "chess"),
     )
-    monkeypatch.setattr(fops, "ensure_app_venv", lambda _game_id: False)
+    monkeypatch.setattr(fops, "ensure_app_venv", lambda _game_id, **_kwargs: False)
     fops._DOWNLOAD_KEYS_IN_FLIGHT.clear()
 
     result = fops.download_app(
@@ -293,7 +293,7 @@ def test_download_game_worker_with_url_installs_archive_into_game_id_folder(
         return _DownloadResp()
 
     monkeypatch.setattr(fops.requests, "get", _get)
-    monkeypatch.setattr(fops, "ensure_app_venv", lambda game_id: game_id == "chess")
+    monkeypatch.setattr(fops, "ensure_app_venv", lambda game_id, **_kwargs: game_id == "chess")
     fops.DOWNLOAD_PROGRESS.clear()
     fops._DOWNLOAD_CANCEL_REQUESTED.clear()
     fops._DOWNLOAD_KEYS_IN_FLIGHT.clear()

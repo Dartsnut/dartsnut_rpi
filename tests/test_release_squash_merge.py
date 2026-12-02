@@ -59,6 +59,10 @@ def test_dry_run_ignores_always_stripped_paths(tmp_path: Path) -> None:
         "tests/test_release.py",
     ):
         write_file(repo / ignored_path)
+    write_file(repo / "services" / "dartsnut_python.service")
+    write_file(repo / "services" / "dartsnut_xvfb.service")
+    write_file(repo / "runtime" / "scratch" / "sb3_runner.js")
+    write_file(repo / "core" / "app_defaults" / "scratch_pyproject.toml")
     write_file(repo / "unexpected_device_file.py")
     commit_all(repo, "add dry-run candidates")
 
@@ -72,6 +76,10 @@ def test_dry_run_ignores_always_stripped_paths(tmp_path: Path) -> None:
     )
 
     assert "unexpected_device_file.py" in result.stderr
+    assert "services/dartsnut_xvfb.service" in result.stderr
+    assert "runtime/scratch/sb3_runner.js" in result.stderr
+    assert "core/app_defaults/scratch_pyproject.toml" not in result.stderr
+    assert "services/dartsnut_python.service" not in result.stderr
     for ignored_path in (
         "CHANGELOG.md",
         "CHANGELOG.zh-CN.md",

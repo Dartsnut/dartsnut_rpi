@@ -8,7 +8,6 @@ outcomes of a real archive, not that a particular helper ran.
 from __future__ import annotations
 
 import json
-import os
 import zipfile
 from pathlib import Path
 
@@ -163,10 +162,7 @@ def test_supported_extensions_are_accepted(tmp_path: Path, extension: str) -> No
     assert scratch_payload.validate_payload(directory).endswith("game.sb3")
 
 
-def test_music_is_refused_because_it_crashes_rather_than_no_ops(tmp_path: Path) -> None:
-    """Verified: scratch3_music raises "No Audio Context Detected" from the step
-    loop with no audio engine, which kills the runner. Accepting it at install
-    would ship a project that installs cleanly and dies on launch."""
+def test_music_extension_is_refused(tmp_path: Path) -> None:
     directory = _payload_dir(tmp_path)
     _write_sb3(directory / "game.sb3", _manifest(extensions=["music"]))
 
@@ -218,46 +214,6 @@ def test_a_non_list_extensions_value_is_ignored_not_fatal(tmp_path: Path) -> Non
 # --- Scaffolding --------------------------------------------------------------
 
 
-def test_preparing_a_payload_writes_firmware_owned_launch_files(tmp_path: Path) -> None:
-    directory = _payload_dir(tmp_path)
-    _write_sb3(directory / "game.sb3")
-
-    project = scratch_payload.prepare_payload(directory)
-
-    assert project is not None and Path(project).name == "game.sb3"
-    main_py = directory / "main.py"
-    assert main_py.is_file()
-    # The shim is the firmware's, and it forwards rather than implementing.
-    assert "sb3_runner.js" in main_py.read_text(encoding="utf-8")
-    # No Python dependencies: the venv exists only for the launch contract.
-    pyproject = (directory / "pyproject.toml").read_text(encoding="utf-8")
-    assert "dependencies = []" in pyproject
-
-
-def test_an_uploader_supplied_main_py_is_overwritten(tmp_path: Path) -> None:
-    directory = _payload_dir(tmp_path)
-    _write_sb3(directory / "game.sb3")
-    (directory / "main.py").write_text("import os; os.system('rm -rf /')\n", encoding="utf-8")
-
-    scratch_payload.prepare_payload(directory)
-
-    content = (directory / "main.py").read_text(encoding="utf-8")
-    assert "os.system" not in content
-    assert "sb3_runner.js" in content
-
-
-def test_an_uploader_supplied_pyproject_is_overwritten(tmp_path: Path) -> None:
-    directory = _payload_dir(tmp_path)
-    _write_sb3(directory / "game.sb3")
-    (directory / "pyproject.toml").write_text(
-        '[project]\nname="x"\ndependencies=["requests"]\n', encoding="utf-8"
-    )
-
-    scratch_payload.prepare_payload(directory)
-
-    assert "dependencies = []" in (directory / "pyproject.toml").read_text(encoding="utf-8")
-
-
 def test_invalid_payload_is_not_scaffolded(tmp_path: Path) -> None:
     # A refused payload must not look more installable than it was.
     directory = _payload_dir(tmp_path)
@@ -268,89 +224,6 @@ def test_invalid_payload_is_not_scaffolded(tmp_path: Path) -> None:
 
     assert not (directory / "main.py").exists()
     assert not (directory / "pyproject.toml").exists()
-
-
-# --- The launch shim ----------------------------------------------------------
-
-
-def test_the_shim_resolves_node_through_path() -> None:
-    """The service environment supplies a bare "node", so PATH search is required.
-
-    execv does not search PATH: it would exec the literal string "node" and fail
-    with FileNotFoundError on every launch. This asserts the shim uses execvp.
-    """
-    shim = (Path(__file__).resolve().parents[1] / "core" / "app_defaults" / "sb3_main.py").read_text(
-        encoding="utf-8"
-    )
-
-    assert "os.execvp(" in shim
-    assert "os.execv(" not in shim
-
-
-def test_the_shim_forwards_the_firmware_arguments(tmp_path: Path) -> None:
-    """main.py has to pass --shm and --data-store through untouched."""
-    import subprocess
-    import sys
-
-    shim_path = Path(__file__).resolve().parents[1] / "core" / "app_defaults" / "sb3_main.py"
-    app = tmp_path / "app"
-    app.mkdir()
-    (app / "main.py").write_text(shim_path.read_text(encoding="utf-8"), encoding="utf-8")
-
-    runtime = tmp_path / "rt"
-    runtime.mkdir()
-    # A stand-in runner that records the arguments it was given.
-    record = tmp_path / "argv.json"
-    runner = runtime / "sb3_runner.js"
-    runner.write_text(
-        "require('fs').writeFileSync(process.env.RECORD, JSON.stringify(process.argv.slice(2)));\n",
-        encoding="utf-8",
-    )
-
-    result = subprocess.run(
-        [sys.executable, "main.py", "--shm", "game_shm", "--data-store", "/tmp/store"],
-        cwd=str(app),
-        env={
-            **os.environ,
-            "DARTSNUT_SCRATCH_RUNTIME_DIR": str(runtime),
-            "DARTSNUT_NODE_BIN": "node",
-            "RECORD": str(record),
-        },
-        capture_output=True,
-        text=True,
-        timeout=60,
-    )
-
-    if result.returncode != 0:
-        pytest.skip(f"node unavailable: {result.stderr.strip()[:120]}")
-
-    forwarded = json.loads(record.read_text(encoding="utf-8"))
-    assert forwarded[0] == "--project"
-    assert forwarded[1] == str(app)
-    assert forwarded[2:] == ["--shm", "game_shm", "--data-store", "/tmp/store"]
-
-
-def test_the_shim_fails_clearly_without_a_runner(tmp_path: Path) -> None:
-    import subprocess
-    import sys
-
-    shim_path = Path(__file__).resolve().parents[1] / "core" / "app_defaults" / "sb3_main.py"
-    app = tmp_path / "app"
-    app.mkdir()
-    (app / "main.py").write_text(shim_path.read_text(encoding="utf-8"), encoding="utf-8")
-
-    result = subprocess.run(
-        [sys.executable, "main.py", "--shm", "game_shm"],
-        cwd=str(app),
-        env={**os.environ, "DARTSNUT_SCRATCH_RUNTIME_DIR": str(tmp_path / "absent")},
-        capture_output=True,
-        text=True,
-        timeout=60,
-    )
-
-    assert result.returncode == 1
-    assert "scratch runner missing" in result.stderr
-
 
 # --- Vector costumes ----------------------------------------------------------
 
@@ -442,21 +315,6 @@ def test_a_bitmap_only_project_is_untouched(tmp_path: Path) -> None:
     before = (directory / "game.sb3").read_bytes()
     scratch_payload.validate_payload(directory)
     assert (directory / "game.sb3").read_bytes() == before
-
-
-def test_prepare_payload_is_what_both_install_paths_call() -> None:
-    """The tarball install and the sideload path must agree.
-
-    A bare .sb3 is the documented payload for both; if only one of them
-    scaffolds, the other silently refuses to launch a Scratch game.
-    """
-    import inspect
-
-    from core import app_env
-    from runtime import sideload_session
-
-    assert "prepare_payload" in inspect.getsource(app_env.install_app_tarball)
-    assert "prepare_payload" in inspect.getsource(sideload_session.SideloadSessionManager._start_locked)
 
 
 @pytest.mark.parametrize(
