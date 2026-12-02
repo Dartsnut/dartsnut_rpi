@@ -117,7 +117,7 @@ wheels = [
 
 [[package]]
 name = "dartsnut-rpi"
-version = "2.2.1"
+version = "2.2.2"
 source = { virtual = "." }
 dependencies = [
     { name = "bluezero" },
