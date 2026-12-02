@@ -221,7 +221,11 @@ def update_widget_page_framebuffer(page: dict, assets: Any) -> None:
             elif widget_height == 128:
                 page_img.paste(current_loading_frame_big, (x0, y0 + 32))
             elif widget_height == 32:
-                page_img.paste(current_loading_frame, (x0, y0))
+                loading = current_loading_frame
+                if loading.width > widget_width:
+                    left = (loading.width - widget_width) // 2
+                    loading = loading.crop((left, 0, left + widget_width, loading.height))
+                page_img.paste(loading, (x0, y0))
 
     page["framebuffer"] = bytearray(page_img.tobytes())
 
@@ -367,14 +371,15 @@ def run_main_loop(
                 ctx.reload_pages = False
                 _log.info("reload_pages: soft conf.json reload")
                 reload_pages_from_conf(ctx)
-            elif ctx.start_game:
+            elif ctx.start_game or (ctx.game is None and getattr(ctx, "game_environment_ready", None)):
+                if not ctx.start_game:
+                    ctx.game_id = ctx.game_environment_ready
                 ctx.start_game = False
+                ctx.game_environment_ready = None
                 term_game_process(ctx.game)
                 started = start_game_process(ctx.game_id, ctx)
-                if started is not None and (
-                    started.get("reset_pending") or started.get("runtime_setup_pending")
-                ):
-                    # A background setup will re-arm ctx.start_game when it finishes.
+                if started is not None and started.get("reset_pending"):
+                    # A background reset can request a relaunch when it finishes.
                     ctx.game = None
                 else:
                     ctx.game = started
@@ -391,6 +396,8 @@ def run_main_loop(
                     except Exception as e:
                         _log.warning("Error updating remote game status to playing: %s", e)
             else:
+                if ctx.game is not None:
+                    ctx.game_environment_ready = None
                 ctx.current_state.update(ctx)
 
             buttons = get_buttons_pressed(ctx)

@@ -17,13 +17,14 @@ from collections import deque
 from dataclasses import dataclass, field
 from multiprocessing import shared_memory
 from typing import Any, Callable
+from uuid import uuid4
 
 from PIL import Image
 
 from core.app_env import ensure_sideload_app_venv
 from core.scratch_payload import ScratchPayloadError, prepare_payload
 from core.helpers import subprocess_launch_kwargs, terminate_process_group
-from runtime import scratch_runtime
+
 
 _log = logging.getLogger(__name__)
 
@@ -60,13 +61,8 @@ class _Session:
     )
     emit: Callable[[dict[str, Any]], None] | None = None
     closed: bool = False
-    # Set while a replacement start owns this session's staged payload: its
-    # process-exit observer must not delete files the replacement is about to run.
-    keep_payload: bool = False
+    scratch_project: str | None = None
     reader_threads: list[threading.Thread] = field(default_factory=list)
-    params: dict[str, Any] = field(default_factory=dict)
-    process_generation: int = 0
-
 
 class SideloadSessionManager:
     """Own one private app process and expose its frame on a black canvas."""
@@ -91,9 +87,11 @@ class SideloadSessionManager:
         self._suspend_production = suspend_production or (lambda: None)
         self._restore_production = restore_production or (lambda: None)
         self._lock = threading.RLock()
-        self._start_lock = threading.Lock()
+        self._staging_lock = threading.Lock()
+        self._start_lock = threading.RLock()
         self._active: _Session | None = None
         self._retained: _Session | None = None
+        self._preparing_session: str | None = None
         self._shutdown = threading.Event()
         if start_watchdog:
             threading.Thread(target=self._watchdog_loop, daemon=True).start()
@@ -130,13 +128,18 @@ class SideloadSessionManager:
         pieces = rel.split("/")
         if not rel or any(piece in ("", ".", "..") for piece in pieces):
             raise SideloadError("invalid relative_path")
-        app_root = self._session_app_path(sid, aid)
-        target = os.path.realpath(os.path.join(app_root, *pieces))
-        if os.path.commonpath((app_root, target)) != app_root:
-            raise SideloadError("relative_path escapes app directory")
-        os.makedirs(os.path.dirname(target), exist_ok=True)
-        with open(target, "wb") as file:
-            file.write(data)
+        with self._staging_lock:
+            with self._lock:
+                active = self._active
+            if active is not None and active.session_id.casefold() == sid.casefold():
+                raise SideloadError("cannot upload to an active sideload session; use a new session_id")
+            app_root = self._session_app_path(sid, aid)
+            target = os.path.realpath(os.path.join(app_root, *pieces))
+            if os.path.commonpath((app_root, target)) != app_root:
+                raise SideloadError("relative_path escapes app directory")
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            with open(target, "wb") as file:
+                file.write(data)
         return {
             "action": "sideload_upload",
             "message": "Success",
@@ -154,8 +157,8 @@ class SideloadSessionManager:
         params: Any = None,
         emit: Callable[[dict[str, Any]], None] | None = None,
     ) -> dict:
-        with self._start_lock:
-            return self._start_locked(
+        with self._staging_lock:
+            return self._start_staged(
                 session_id=session_id,
                 app_id=app_id,
                 size=size,
@@ -163,7 +166,7 @@ class SideloadSessionManager:
                 emit=emit,
             )
 
-    def _start_locked(
+    def _start_staged(
         self,
         *,
         session_id: Any,
@@ -175,98 +178,57 @@ class SideloadSessionManager:
         sid = self._validate_id(session_id, "session_id")
         aid = self._validate_id(app_id, "app_id")
         app_path = self._session_app_path(sid, aid)
-        # A Scratch project is sideloaded as a bare .sb3, so it has no main.py
-        # until the firmware writes one. This has to run before the check below,
-        # or the documented sideload path could never start a Scratch game.
-        try:
-            scratch_project = prepare_payload(app_path)
-        except ScratchPayloadError as e:
-            raise SideloadError(f"invalid Scratch project: {e}") from e
-        # A Scratch payload runs on the shared Node runtime, so the venv check
-        # below says nothing about whether it can start. Without this gate the
-        # sideload path was the one way to launch a Scratch game against a
-        # missing or half-installed runtime, which fails as an unreadable
-        # "Could not locate the bindings file" from deep inside Node.
-        if scratch_project and not scratch_runtime.is_installed():
-            # The caller is a websocket RPC with no display and no relaunch path,
-            # so the session cannot wait for an install: start one and let the
-            # app retry. A device with no Node cannot install at all.
-            if scratch_runtime.node_abi():
-                scratch_runtime.start_install_async()
-            raise SideloadError("the Scratch runtime is not ready; try again shortly")
-        main_path = os.path.join(app_path, "main.py")
-        if not os.path.isfile(main_path):
-            raise SideloadError("sideload app main.py not found")
         resolved_size = self._resolve_size(app_path, size)
         if resolved_size not in SUPPORTED_PLACEMENTS:
             raise SideloadError(f"unsupported sideload size: {resolved_size[0]}x{resolved_size[1]}")
 
-        with self._lock:
+        with self._start_lock:
             previous = self._active
-        if previous is not None:
-            # Mark first: terminating the process wakes _watch_process, which calls
-            # _finish() without keep_payload. That thread must not delete files the
-            # replacement start is about to run, and it can win the race against
-            # the explicit _finish below (which would then return early because the
-            # session is already closed).
-            previous.keep_payload = True
-            exit_code = previous.process.poll()
-            if exit_code is None:
-                terminate_process_group(previous.process.pid)
-                try:
-                    exit_code = previous.process.wait(timeout=2)
-                except Exception:
-                    exit_code = previous.process.poll()
-            # A replacement start reuses this session's staged payload, and a
-            # same-session restart has nothing else to run: keep the files. The
-            # old behaviour deleted them here and then failed the venv check
-            # below with "failed to prepare app environment", so restarting a
-            # session always required a fresh upload.
-            self._finish(previous, reason="replaced", exit_code=exit_code, keep_payload=True)
-            if app_path.startswith(os.path.join(self.apps_dir, ".sideload", sid)):
-                # Re-resolve: the payload must still be there for the start to
-                # mean anything. prepare_payload above already validated this path,
-                # so a missing directory here is a real error rather than a guess.
-                app_path = self._session_app_path(sid, aid)
-                if not os.path.isdir(app_path):
-                    raise SideloadError("sideload app files are missing; upload them again")
+            same_session = previous is not None and previous.session_id.casefold() == sid.casefold()
+            if same_session:
+                if previous.session_id != sid:
+                    raise SideloadError("session_id differs in case from the active session")
+                if previous.app_id.casefold() == aid.casefold():
+                    if previous.app_id != aid:
+                        raise SideloadError("app_id differs in case from the active app")
+                    # The active session owns this prepared environment.
+                    return self._start_prepared(sid, aid, app_path, previous.scratch_project,
+                                                resolved_size, params, emit)
+                self._preparing_session = sid
 
-        app_type = "game" if resolved_size == DISPLAY_SIZE else "widget"
-        if not self._ensure_venv(app_path, app_type):
-            raise SideloadError("failed to prepare app environment")
-
-        shm_name = f"dartsnut_sideload_{sid.replace('-', '_')}"
         try:
-            stale = self._shm_factory(name=shm_name)
-            stale.close()
-            stale.unlink()
-        except FileNotFoundError:
-            pass
-        shm = self._shm_factory(
-            name=shm_name,
-            create=True,
-            size=1 + resolved_size[0] * resolved_size[1] * 3,
-        )
-        shm.buf[0] = 1
+            try:
+                scratch_project = prepare_payload(app_path)
+            except ScratchPayloadError as e:
+                raise SideloadError(f"invalid Scratch project: {e}") from e
+            if not os.path.isfile(os.path.join(app_path, "main.py")):
+                raise SideloadError("sideload app main.py not found")
+            app_type = "game" if resolved_size == DISPLAY_SIZE else "widget"
+            if not self._ensure_venv(app_path, app_type):
+                raise SideloadError("failed to prepare app environment")
+            with self._start_lock:
+                if same_session and previous.closed:
+                    raise SideloadError("sideload session ended during setup; upload again")
+                return self._start_prepared(sid, aid, app_path, scratch_project,
+                                            resolved_size, params, emit)
+        finally:
+            if same_session:
+                with self._start_lock:
+                    self._preparing_session = None
+                    if previous.closed and self._active is None:
+                        self._remove_payload(sid)
+
+    def _start_prepared(self, sid, aid, app_path, scratch_project, resolved_size, params, emit):
+        if self._shutdown.is_set():
+            raise SideloadError("sideload manager is closed")
+        previous = self._active
         data_store = tempfile.mkdtemp(prefix=f"dartsnut-sideload-{sid}-")
-        command = [os.path.join(app_path, ".venv", "bin", "python"), "main.py"]
-        command.extend(["--params", json.dumps(params if isinstance(params, dict) else {})])
-        command.extend(["--shm", shm_name, "--data-store", data_store])
+        params = params if isinstance(params, dict) else {}
         try:
-            process = self._popen(
-                command,
-                cwd=app_path,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                bufsize=1,
-                **subprocess_launch_kwargs(),
-            )
-        except Exception:
-            shm.close()
-            shm.unlink()
+            shm, process = self._launch(app_path, scratch_project, resolved_size, params, data_store)
+        except Exception as exc:
             shutil.rmtree(data_store, ignore_errors=True)
-            raise
+            raise SideloadError(f"failed to start sideload app: {exc}") from exc
 
         now = self._monotonic()
         session = _Session(
@@ -279,15 +241,21 @@ class SideloadSessionManager:
             now,
             data_store,
             emit=emit,
-            params=params if isinstance(params, dict) else {},
+            scratch_project=scratch_project,
         )
         with self._lock:
             self._active = session
-        try:
-            self._suspend_production()
-        except Exception:
-            self.stop(sid, reason="start_failed")
-            raise
+        if previous is not None:
+            self._finish(
+                previous, reason="replaced", exit_code=self._terminate(previous.process),
+                keep_payload=previous.session_id == sid,
+            )
+        else:
+            try:
+                self._suspend_production()
+            except Exception:
+                self.stop(sid, reason="start_failed")
+                raise
 
         self._emit(session, self._frame_event(session))
         self._start_process_observers(session)
@@ -302,63 +270,56 @@ class SideloadSessionManager:
             "capabilities": self.capabilities(),
         }
 
-    def update_params(self, session_id: Any, params: Any = None) -> dict:
-        """Restart active staged app with new params; never re-upload files."""
-        with self._start_lock:
-            session = self._require_active(session_id)
-            next_params = params if isinstance(params, dict) else {}
-            with self._lock:
-                old_process = session.process
-                old_shm = session.shm
-                session.process_generation += 1
-            if old_process.poll() is None:
-                terminate_process_group(old_process.pid)
-                try:
-                    old_process.wait(timeout=2)
-                except Exception:
-                    pass
+    def _launch(self, app_path, scratch_project, size, params, data_store):
+        # Give the candidate its own segment until process creation succeeds.
+        shm_name = f"dartsnut_sideload_{uuid4().hex[:8]}"
+        python = os.path.join(app_path, ".venv", "bin", "python")
+        args = ["--shm", shm_name, "--data-store", data_store]
+        if scratch_project:
+            command = [python, "-I", "main.py", "--sb3", scratch_project, *args]
+            if size == DISPLAY_SIZE:
+                command.append("--game")
+            else:
+                command.extend(["--widget-size", str(size[0]), str(size[1])])
+        else:
+            command = [python, "main.py", "--params", json.dumps(params), *args]
+        shm = self._shm_factory(name=shm_name, create=True, size=1 + size[0] * size[1] * 3)
+        shm.buf[0] = 1
+        try:
+            process = self._popen(
+                command, cwd=app_path, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                text=True, bufsize=1, **subprocess_launch_kwargs(),
+            )
+        except Exception:
+            shm.close()
             try:
-                old_shm.close()
-                old_shm.unlink()
+                shm.unlink()
             except FileNotFoundError:
                 pass
-            shm_name = f"dartsnut_sideload_{session.session_id.replace('-', '_')}"
-            shm = None
-            try:
-                shm = self._shm_factory(
-                    name=shm_name,
-                    create=True,
-                    size=1 + session.size[0] * session.size[1] * 3,
-                )
-                shm.buf[0] = 1
+            raise
+        return shm, process
+
+    def update_params(self, session_id: Any, params: Any = None) -> dict:
+        """Apply preview parameters, restarting only apps that consume them."""
+        with self._start_lock:
+            session = self._require_active(session_id)
+            if not session.scratch_project:
+                next_params = params if isinstance(params, dict) else {}
                 app_path = self._session_app_path(session.session_id, session.app_id)
-                command = [os.path.join(app_path, ".venv", "bin", "python"), "main.py"]
-                command.extend(["--params", json.dumps(next_params)])
-                command.extend(["--shm", shm_name, "--data-store", session.data_store])
-                process = self._popen(
-                    command,
-                    cwd=app_path,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    text=True,
-                    bufsize=1,
-                    **subprocess_launch_kwargs(),
-                )
-            except Exception as exc:
-                if shm is not None:
-                    try:
-                        shm.close()
-                        shm.unlink()
-                    except Exception:
-                        pass
-                self._finish(session, reason="params_update_failed", exit_code=None)
-                raise SideloadError("failed to restart sideload app with updated params") from exc
+                try:
+                    shm, process = self._launch(app_path, None, session.size, next_params, session.data_store)
+                except Exception as exc:
+                    raise SideloadError("failed to restart sideload app with updated params") from exc
+                self._terminate(session.process)
+                with self._lock:
+                    old_shm = session.shm
+                    session.shm = shm
+                    session.process = process
+                old_shm.close()
+                old_shm.unlink()
+                self._start_process_observers(session)
             with self._lock:
-                session.shm = shm
-                session.process = process
-                session.params = next_params
                 session.last_heartbeat = self._monotonic()
-            self._start_process_observers(session)
             return {
                 "action": "sideload_update_params",
                 "message": "Success",
@@ -409,21 +370,26 @@ class SideloadSessionManager:
             return self._frame_event(session, raw=raw)
 
     def stop(self, session_id: Any, *, reason: str = "stopped") -> dict:
-        session = self._require_active(session_id)
-        exit_code = session.process.poll()
-        if exit_code is None:
-            terminate_process_group(session.process.pid)
-            try:
-                exit_code = session.process.wait(timeout=2)
-            except Exception:
-                exit_code = session.process.poll()
-        self._finish(session, reason=reason, exit_code=exit_code)
+        with self._start_lock:
+            session = self._require_active(session_id)
+            self._finish(session, reason=reason, exit_code=self._terminate(session.process))
         return {
             "action": "sideload_stop",
             "message": "Success",
             "session_id": session.session_id,
             "reason": reason,
         }
+
+    @staticmethod
+    def _terminate(process: Any) -> int | None:
+        exit_code = process.poll()
+        if exit_code is None:
+            terminate_process_group(process.pid)
+            try:
+                exit_code = process.wait(timeout=2)
+            except Exception:
+                exit_code = process.poll()
+        return exit_code
 
     def render(self, display: Any) -> bytes | None:
         with self._lock:
@@ -444,19 +410,15 @@ class SideloadSessionManager:
         return frame_bytes
 
     def check_expiry(self) -> bool:
-        with self._lock:
-            session = self._active
-            expired = bool(
-                session
-                and self._monotonic() - session.last_heartbeat >= HEARTBEAT_EXPIRY_SECONDS
-            )
-        if expired and session is not None:
-            try:
+        with self._start_lock:
+            with self._lock:
+                session = self._active
+                expired = session is not None and (
+                    self._monotonic() - session.last_heartbeat >= HEARTBEAT_EXPIRY_SECONDS
+                )
+            if expired:
                 self.stop(session.session_id, reason="heartbeat_expired")
-                return True
-            except SideloadError:
-                return False
-        return False
+            return expired
 
     def is_active(self) -> bool:
         with self._lock:
@@ -464,10 +426,11 @@ class SideloadSessionManager:
 
     def close(self) -> None:
         self._shutdown.set()
-        with self._lock:
-            session = self._active
-        if session is not None:
-            self.stop(session.session_id, reason="firmware_shutdown")
+        with self._start_lock:
+            with self._lock:
+                session = self._active
+            if session is not None:
+                self.stop(session.session_id, reason="firmware_shutdown")
 
     def _require_active(self, session_id: Any) -> _Session:
         sid = self._validate_id(session_id, "session_id")
@@ -497,7 +460,6 @@ class SideloadSessionManager:
 
     def _start_process_observers(self, session: _Session) -> None:
         process = session.process
-        generation = session.process_generation
         for stream_name in ("stdout", "stderr"):
             stream = getattr(process, stream_name, None)
             if stream is not None:
@@ -510,7 +472,7 @@ class SideloadSessionManager:
                 reader.start()
         threading.Thread(
             target=self._watch_process,
-            args=(session, process, generation),
+            args=(session, process),
             daemon=True,
         ).start()
 
@@ -534,28 +496,20 @@ class SideloadSessionManager:
             except Exception:
                 pass
 
-    def _watch_process(self, session: _Session, process: Any, generation: int) -> None:
+    def _watch_process(self, session: _Session, process: Any) -> None:
         exit_code = process.wait()
-        with self._lock:
-            active = (
-                self._active is session
-                and session.process is process
-                and session.process_generation == generation
-                and not session.closed
-            )
-        if active:
-            self._finish(session, reason="process_exited", exit_code=exit_code)
+        with self._start_lock:
+            with self._lock:
+                active = (
+                    self._active is session
+                    and session.process is process
+                    and not session.closed
+                )
+            if active:
+                self._finish(session, reason="process_exited", exit_code=exit_code)
 
     def _finish(self, session: _Session, *, reason: str, exit_code: Any, keep_payload: bool = False) -> None:
-        """Tear a session down. Discards runtime state, not the uploaded program.
-
-        `shm` and the data-store are per-run and are always reclaimed. The staged
-        payload under apps/.sideload/<session_id>/ is the uploaded program itself:
-        a caller that is about to restart the SAME session (a replacement start)
-        passes keep_payload=True, because deleting it turns the start that follows
-        into "failed to prepare app environment". The normal stop still removes it,
-        so a finished session leaves nothing behind.
-        """
+        """Reclaim per-run state and drop the upload unless the replacement uses it."""
         with self._lock:
             if session.closed:
                 return
@@ -571,19 +525,17 @@ class SideloadSessionManager:
         except Exception as exc:
             _log.warning("sideload: shm cleanup failed session=%s: %s", session.session_id, exc)
         shutil.rmtree(session.data_store, ignore_errors=True)
-        if not (keep_payload or session.keep_payload):
-            shutil.rmtree(
-                os.path.join(self.apps_dir, ".sideload", session.session_id),
-                ignore_errors=True,
-            )
+        if not keep_payload and self._preparing_session != session.session_id:
+            self._remove_payload(session.session_id)
         current_thread = threading.current_thread()
         for reader in session.reader_threads:
             if reader is not current_thread:
                 reader.join(timeout=0.2)
-        try:
-            self._restore_production()
-        except Exception as exc:
-            _log.exception("sideload: production restore failed: %s", exc)
+        if reason != "replaced":
+            try:
+                self._restore_production()
+            except Exception as exc:
+                _log.exception("sideload: production restore failed: %s", exc)
         self._emit(
             session,
             {
@@ -596,6 +548,9 @@ class SideloadSessionManager:
             },
         )
         _log.info("sideload: ended session=%s reason=%s exit=%s", session.session_id, reason, exit_code)
+
+    def _remove_payload(self, session_id: str) -> None:
+        shutil.rmtree(os.path.join(self.apps_dir, ".sideload", session_id), ignore_errors=True)
 
     def _frame_event(self, session: _Session, *, raw: bool = False) -> dict[str, Any]:
         image = session.canvas

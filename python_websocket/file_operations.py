@@ -551,7 +551,7 @@ def download_app(url, md5, game_id=None):
             os.remove(download_path)
 
         write_app_metadata(str(game_id), metadata)
-        if not ensure_app_venv(str(game_id)):
+        if not ensure_app_venv(str(game_id), defer_scratch=True):
             return create_error_response(
                 "download_app",
                 ErrorCode.COMMAND_FAILED,
@@ -694,7 +694,7 @@ def _download_game_worker(game_id):
                     os.remove(download_path)
 
             write_app_metadata(game_id, metadata)
-            if not ensure_app_venv(game_id):
+            if not ensure_app_venv(game_id, defer_scratch=True):
                 _set_download_progress(
                     game_id,
                     status="error",
@@ -839,7 +839,7 @@ def _download_game_worker_with_url(game_id, url, md5):
                 os.remove(download_path)
 
         write_app_metadata(game_id, metadata)
-        if not ensure_app_venv(game_id):
+        if not ensure_app_venv(game_id, defer_scratch=True):
             _set_download_progress(
                 game_id,
                 status="error",

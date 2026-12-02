@@ -52,6 +52,7 @@ class AppContext:
         self.next_page_prepared_index = -1
         self.start_game = False
         self.game_id = None
+        self.game_environment_ready: Optional[str] = None
         self.wifi_connected = False
         self.internet_connected = False
         self.locate_device_intv = 0

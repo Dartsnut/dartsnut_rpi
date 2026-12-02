@@ -15,7 +15,10 @@ from pathlib import Path, PurePosixPath
 
 from core.helpers import app_dir, uv_bin
 from core.app_metadata import resolve_app_metadata
-from core.scratch_payload import ScratchPayloadError, prepare_payload
+from core.scratch_payload import (
+    ScratchPayloadError, is_scratch_payload, prepare_payload, refresh_scaffolding,
+    scratch_scaffolding_current, uses_scratch_engine,
+)
 from core.retry import retry_with_backoff, FAST_BACKOFF_SECONDS
 from update_repair import mark_update_repair_pending, request_forcefsck
 
@@ -173,6 +176,9 @@ def app_venv_ready(app_id: str) -> bool:
     if not os.path.isfile(python_path) or not os.path.isfile(stamp_path):
         return False
     try:
+        directory = app_dir(app_id)
+        if is_scratch_payload(directory) and not scratch_scaffolding_current(directory):
+            return False
         with open(stamp_path, encoding="utf-8") as f:
             stored = f.read().strip()
         if stored.startswith(STAMP_VERSION):
@@ -217,6 +223,9 @@ def _stderr_has_filesystem_corruption(stderr: str | None) -> bool:
 
 def _run_uv_sync_command(directory: str) -> subprocess.CompletedProcess[str]:
     cmd = [uv_bin(), "sync", "--directory", directory]
+    if uses_scratch_engine(directory):
+        # Ignore app-supplied uv config and any inherited Python pin.
+        cmd.extend(["--no-config", "--no-install-project", "--python", ">=3.12"])
     try:
         return subprocess.run(
             cmd,
@@ -274,17 +283,22 @@ def _remove_invalid_venv(app_id: str) -> None:
     _log.warning("Removed invalid app virtualenv for %s: %s", app_id, venv_path)
 
 
-def ensure_app_venv(app_id: str, *, force: bool = False, mark_failed: bool = True) -> bool:
+def ensure_app_venv(
+    app_id: str, *, force: bool = False, mark_failed: bool = True, defer_scratch: bool = False
+) -> bool:
     """Create or refresh apps/<id>/.venv. Returns False on failure.
 
     ``mark_failed=False`` is for launch-time resets: they must not leave the
     failure stamp behind, because that escalates the next sync into a full app
     re-download rather than another cheap retry.
+
+    ``defer_scratch`` leaves a downloaded Scratch app for launch-time setup.
     """
     if not app_id:
         return False
-    main_py = os.path.join(app_dir(app_id), "main.py")
-    if not os.path.isfile(main_py):
+    directory = app_dir(app_id)
+    scratch = is_scratch_payload(directory)
+    if not scratch and not os.path.isfile(os.path.join(directory, "main.py")):
         _log.warning("ensure_app_venv: missing main.py for %s", app_id)
         if mark_failed:
             _mark_app_venv_setup_failed(app_id)
@@ -303,6 +317,10 @@ def ensure_app_venv(app_id: str, *, force: bool = False, mark_failed: bool = Tru
             return False
         started = time.monotonic()
         try:
+            if scratch:
+                if defer_scratch:
+                    return True
+                refresh_scaffolding(directory)
             _materialize_pyproject(app_id, app_type)
             _remove_invalid_venv(app_id)
             _uv_sync(app_id)

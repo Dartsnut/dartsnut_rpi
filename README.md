@@ -34,7 +34,8 @@ the [Dartsnut docs](https://dartsnut.github.io/docs/).
 
 ## Technology
 
-- Python 3.11+ is the main runtime language.
+- The firmware runs on Python 3.13 or newer. The updater reuses a compatible
+  interpreter or installs Python 3.13 for the firmware environment through `uv`.
 - Dependencies are managed with `uv` and pinned in `pyproject.toml`/`uv.lock`.
 - The display/UI stack uses `pygame-ce`, `Pillow`, and `numpy`.
 - Bluetooth support uses BlueZ through `bluezero`, `pybluez-dartsnut`, and
@@ -46,6 +47,15 @@ the [Dartsnut docs](https://dartsnut.github.io/docs/).
 - `DartsnutRGBMatrix` drives the RGB LED matrix and is based on
   [hzeller/rpi-rgb-led-matrix](https://github.com/hzeller/rpi-rgb-led-matrix).
 - Raspberry Pi deployment is managed with systemd services.
+
+## Scratch projects
+
+Ship one Scratch 3 (`.sb3`) project as a game or widget. The firmware supplies
+the launcher and installs the pinned Dartsnut Scratch engine in that app’s
+Python environment when needed. Once prepared, the app runs offline.
+Game launches start the green flag automatically and support native panel
+input. Widgets fit the complete stage into their tile and ignore input.
+See `docs/scratch-games.md` in the source tree for authoring and troubleshooting.
 
 ## Controller Input
 
@@ -73,11 +83,9 @@ Dartsnut's own code in this repository is released under the **MIT License**
 Third-party components keep their own licenses, listed in
 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md). Notable ones:
 
-- The **Scratch 3 runtime**, when bundled, is
-  [`@scratch/scratch-vm`](https://github.com/scratchfoundation/scratch-editor)
-  and friends, licensed **AGPL-3.0-only** (text in `LICENSE-AGPL-3.0.txt`).
-  Those packages are used unmodified. Dartsnut is **not affiliated with or
-  endorsed by the Scratch Foundation**; "Scratch" is referenced descriptively.
+- Scratch apps use [pydartsnut-scratch](https://pypi.org/project/pydartsnut-scratch/),
+  installed on demand. Dartsnut is **not affiliated with or endorsed by the
+  Scratch Foundation**. "Scratch" is referenced descriptively.
 - `DartsnutRGBMatrix` statically links
   [hzeller/rpi-rgb-led-matrix](https://github.com/hzeller/rpi-rgb-led-matrix)
   (**GPL-2.0**). Its source will be published at
@@ -90,6 +98,5 @@ Third-party components keep their own licenses, listed in
   so GPL-2.0 §3 is satisfied. It is imported by the Bluetooth operations, so its
   copyleft reaches that module.
 
-Neither GPL-2.0 component is covered by the MIT grant above. Rationale and
-outstanding obligations: `THIRD_PARTY_NOTICES.md`,
-`docs/adr/0001-scratch-runtime-agpl.md`, `docs/adr/0002-license-policy.md`.
+Neither GPL-2.0 component is covered by the MIT grant above. See
+`THIRD_PARTY_NOTICES.md` and `docs/adr/0002-license-policy.md` for details.
