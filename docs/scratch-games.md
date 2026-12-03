@@ -118,7 +118,7 @@ its dependencies already in uv’s cache. The `--scratch-wheel` option requires
 the specified wheel, and app environment setup runs offline.
 
 ```bash
-python -m pytest --scratch-wheel /path/to/pydartsnut_scratch-0.2.0-py3-none-any.whl \
+python -m pytest --scratch-wheel /path/to/pydartsnut_scratch-0.3.0-py3-none-any.whl \
   tests/test_installed_scratch_game.py tests/test_installed_scratch_widget.py
 ```
 
