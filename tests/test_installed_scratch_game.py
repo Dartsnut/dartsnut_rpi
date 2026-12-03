@@ -273,7 +273,7 @@ def test_picker_launches_the_engine_to_a_frame_offline(tmp_path, monkeypatch, le
         GameSelectState().handle_input(ctx, {"btn_a": True})
         _wait_for(lambda: ctx.game_environment_ready == "sb3game")
         assert tomllib.loads((app / "pyproject.toml").read_text())["project"]["dependencies"] == [
-            "pydartsnut-scratch==0.2.0"
+            "pydartsnut-scratch==0.3.0"
         ]
         _map_child_shared_memory(app / ".venv" / "bin" / "python", {
             "game_shm": display.name, "pdoshm": inputs.name,

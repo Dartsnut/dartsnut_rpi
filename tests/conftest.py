@@ -20,8 +20,8 @@ def scratch_wheel(request, tmp_path):
     with zipfile.ZipFile(wheel) as archive:
         metadata = next(archive.read(name).decode("utf-8") for name in archive.namelist() if name.endswith("/METADATA"))
     fields = dict(line.split(": ", 1) for line in metadata.splitlines() if ": " in line)
-    if fields.get("Name") != "pydartsnut-scratch" or fields.get("Version") != "0.2.0":
-        pytest.fail(f"Scratch wheel is not pydartsnut-scratch 0.2.0: {wheel.name}")
+    if fields.get("Name") != "pydartsnut-scratch" or fields.get("Version") != "0.3.0":
+        pytest.fail(f"Scratch wheel is not pydartsnut-scratch 0.3.0: {wheel.name}")
     wheelhouse = tmp_path / "scratch-wheelhouse"
     wheelhouse.mkdir()
     (wheelhouse / wheel.name).symlink_to(wheel)
