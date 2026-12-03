@@ -34,8 +34,8 @@ Supported extension: **pen**. Refused: **music**, **text2speech**,
 **translate**, **videoSensing** — and any project that loads custom extension
 URLs.
 
-The engine does not play audio. Unsupported blocks produce diagnostics but do
-not by themselves prevent a game from starting.
+Unsupported blocks produce diagnostics but do not by themselves prevent a game
+from starting.
 
 Any `main.py` or `pyproject.toml` you include is overwritten. That is
 deliberate — it keeps a payload a plain Scratch project, and it means a Scratch
@@ -99,7 +99,8 @@ Bitmap (PNG) costumes have no constraint.
 
 ## What is not provided
 
-- **Sound.** The device does not play audio. The music extension is refused at install.
+- **Sound.** Scratch games play project sounds if audio output is available.
+  Widgets are silent, and the music extension is refused at install.
 - **Speech, translation, video sensing.** Refused at install (see above).
 - **Microphone, camera, and the other hardware extensions.** A device has none of
   this hardware.
@@ -114,11 +115,11 @@ blocks; it is an authoring aid, not a launch requirement. See the
 ### Firmware acceptance
 
 Run the picker, widget and sideload frame tests with the candidate wheel and
-its dependencies already in uv’s cache. The `--scratch-wheel` option requires
-the specified wheel, and app environment setup runs offline.
+its dependency wheels in the same directory. The `--scratch-wheel` option
+requires the specified engine wheel, and app environment setup runs offline.
 
 ```bash
-python -m pytest --scratch-wheel /path/to/pydartsnut_scratch-0.2.0-py3-none-any.whl \
+python -m pytest --scratch-wheel /path/to/pydartsnut_scratch-0.4.0-py3-none-any.whl \
   tests/test_installed_scratch_game.py tests/test_installed_scratch_widget.py
 ```
 

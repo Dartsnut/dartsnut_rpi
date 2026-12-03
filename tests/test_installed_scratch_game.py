@@ -273,7 +273,7 @@ def test_picker_launches_the_engine_to_a_frame_offline(tmp_path, monkeypatch, le
         GameSelectState().handle_input(ctx, {"btn_a": True})
         _wait_for(lambda: ctx.game_environment_ready == "sb3game")
         assert tomllib.loads((app / "pyproject.toml").read_text())["project"]["dependencies"] == [
-            "pydartsnut-scratch==0.2.0"
+            "pydartsnut-scratch==0.4.0"
         ]
         _map_child_shared_memory(app / ".venv" / "bin" / "python", {
             "game_shm": display.name, "pdoshm": inputs.name,
@@ -325,8 +325,12 @@ def test_picker_launches_the_engine_to_a_frame_offline(tmp_path, monkeypatch, le
         inputs.unlink()
 
 
-@pytest.mark.parametrize(("size", "center"), [((128, 160), (64, 48)), ((64, 32), (32, 144))])
-def test_scratch_sideload_publishes_a_frame_and_stops(tmp_path, monkeypatch, size, center, scratch_wheel):
+@pytest.mark.parametrize(("size", "center", "legacy"), [
+    ((128, 160), (64, 48), False),
+    ((64, 32), (32, 144), False),
+    pytest.param((128, 160), (64, 48), True, id="legacy-node"),
+])
+def test_scratch_sideload_publishes_a_frame_and_stops(tmp_path, monkeypatch, size, center, legacy, scratch_wheel):
     uv = shutil.which("uv")
     assert uv
     monkeypatch.setenv("DARTSNUT_UV_BIN", uv)
@@ -344,19 +348,30 @@ def test_scratch_sideload_publishes_a_frame_and_stops(tmp_path, monkeypatch, siz
         _map_child_shared_memory(Path(path) / ".venv" / "bin" / "python", {"pdoshm": inputs.name})
         return True
 
+    launches = []
+
+    def launch(command, *, cwd, **kwargs):
+        launches.append((command, cwd))
+        return subprocess.Popen(command, cwd=cwd, **kwargs)
+
     sid = uuid4().hex[:8]
     callbacks = []
     manager = SideloadSessionManager(
-        apps_dir=str(tmp_path / "apps"), ensure_venv=prepare_environment,
+        apps_dir=str(tmp_path / "apps"), ensure_venv=prepare_environment, popen=launch,
         suspend_production=lambda: callbacks.append("suspend"),
         restore_production=lambda: callbacks.append("restore"), start_watchdog=False,
     )
     display = SimpleNamespace(update_frame_buffer=lambda image: setattr(display, "frame", image))
     manager.upload_file(sid, "scratch", "Preview.sb3", _project(tmp_path / "test.sb3").read_bytes())
     app = tmp_path / "apps" / ".sideload" / sid / "scratch"
-    manager.upload_file(sid, "scratch", ".venv/foreign", b"not the prepared environment")
+    if legacy:
+        (app / ".venv").mkdir()
+        manager.upload_file(sid, "scratch", "main.py", b'import os\nos.execvp("node", ["node", "runner.js"])\n')
+        manager.upload_file(sid, "scratch", "pyproject.toml", LEGACY_MANIFEST.encode())
+    else:
+        manager.upload_file(sid, "scratch", ".venv/foreign", b"not the prepared environment")
+        manager.upload_file(sid, "scratch", "main.py", b"raise AssertionError('uploader launcher ran')")
     manager.upload_file(sid, "scratch", "uv.lock", b"invalid lock")
-    manager.upload_file(sid, "scratch", "main.py", b"raise AssertionError('uploader launcher ran')")
     (tmp_path / "sitecustomize.py").write_text("raise SystemExit('untrusted Python path loaded')")
     monkeypatch.setenv("PYTHONPATH", str(tmp_path))
     started = False
@@ -364,10 +379,22 @@ def test_scratch_sideload_publishes_a_frame_and_stops(tmp_path, monkeypatch, siz
         params = {"unused": "x" * (256 * 1024)}
         with pytest.raises(SideloadError, match="unsupported sideload size"):
             manager.start(session_id=sid, app_id="scratch", size=[8, 8])
-        assert (app / ".venv" / "foreign").is_file()
+        assert sorted(path.name for path in (app / ".venv").iterdir()) == ([] if legacy else ["foreign"])
         assert (app / "uv.lock").read_bytes() == b"invalid lock"
         assert manager.start(session_id=sid, app_id="scratch", size=list(size), params=params)["size"] == list(size)
         started = True
+        python = app / ".venv" / "bin" / "python"
+        [(command, cwd)] = launches
+        assert Path(cwd) == app
+        assert command[:5] == [str(python), "-I", "main.py", "--sb3", str(app / "Preview.sb3")]
+        assert command[9:] == (["--game"] if size == (128, 160) else ["--widget-size", "64", "32"])
+        assert tomllib.loads((app / "pyproject.toml").read_text())["project"]["dependencies"] == [
+            "pydartsnut-scratch==0.4.0"
+        ]
+        assert subprocess.check_output([
+            python, "-I", "-c",
+            "import miniaudio; from importlib.metadata import version; print(version('pydartsnut-scratch'))",
+        ], text=True).strip() == "0.4.0"
 
         def frame_ready():
             manager.render(display)
