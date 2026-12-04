@@ -227,8 +227,8 @@ def test_cold_offline_setup_is_observable_and_does_not_redownload(tmp_path, monk
     assert (store / "score").read_text() == "117"
 
 
-@pytest.mark.parametrize("legacy", [False, True])
-def test_picker_launches_the_engine_to_a_frame_offline(tmp_path, monkeypatch, legacy, scratch_wheel):
+@pytest.mark.parametrize("installed", ["new", "legacy-node", "engine-0.4.0"])
+def test_picker_launches_the_engine_to_a_frame_offline(tmp_path, monkeypatch, installed, scratch_wheel):
     ctx, store, frames = _picker(tmp_path, monkeypatch)
     uv = shutil.which("uv")
     assert uv
@@ -237,7 +237,14 @@ def test_picker_launches_the_engine_to_a_frame_offline(tmp_path, monkeypatch, le
     monkeypatch.setenv("DARTSNUT_CONTROLLER_MODE", "off")
     monkeypatch.setattr(app_env, "FAST_BACKOFF_SECONDS", ())
     monkeypatch.setattr(gl, "subprocess_launch_kwargs", lambda: {"start_new_session": True})
-    app = _legacy_install(tmp_path, uv) if legacy else _download_game(tmp_path)
+    app = _download_game(tmp_path) if installed == "new" else _legacy_install(tmp_path, uv)
+    if installed == "engine-0.4.0":
+        (app / "main.py").write_bytes((app_env.DEFAULTS_DIR / "scratch_main.py").read_bytes())
+        manifest = (app_env.DEFAULTS_DIR / "scratch_pyproject.toml").read_text()
+        manifest = manifest.replace("pydartsnut-scratch==0.4.1", "pydartsnut-scratch==0.4.0")
+        (app / "pyproject.toml").write_text(manifest)
+        stamp = hashlib.sha256(f"{manifest}\n---\ngame\n---\n1.0".encode()).hexdigest()
+        (app / ".venv" / ".dartsnut_stamp").write_text(f"v2:{stamp}")
     project = next(app.glob("*.SB3"))
     original = project.read_bytes()
     sidecar = (app / ".dartsnut_backend.json").read_bytes()
@@ -261,7 +268,7 @@ def test_picker_launches_the_engine_to_a_frame_offline(tmp_path, monkeypatch, le
 
     try:
         inputs.buf[1:49] = b"\xff" * 48
-        if not legacy:
+        if installed == "new":
             statuses = []
             ctx.set_game_status = lambda *status: statuses.append(status)
             monkeypatch.setenv("UV_NO_INDEX", "1")
@@ -273,7 +280,7 @@ def test_picker_launches_the_engine_to_a_frame_offline(tmp_path, monkeypatch, le
         GameSelectState().handle_input(ctx, {"btn_a": True})
         _wait_for(lambda: ctx.game_environment_ready == "sb3game")
         assert tomllib.loads((app / "pyproject.toml").read_text())["project"]["dependencies"] == [
-            "pydartsnut-scratch==0.4.0"
+            "pydartsnut-scratch==0.4.1"
         ]
         _map_child_shared_memory(app / ".venv" / "bin" / "python", {
             "game_shm": display.name, "pdoshm": inputs.name,
@@ -389,12 +396,12 @@ def test_scratch_sideload_publishes_a_frame_and_stops(tmp_path, monkeypatch, siz
         assert command[:5] == [str(python), "-I", "main.py", "--sb3", str(app / "Preview.sb3")]
         assert command[9:] == (["--game"] if size == (128, 160) else ["--widget-size", "64", "32"])
         assert tomllib.loads((app / "pyproject.toml").read_text())["project"]["dependencies"] == [
-            "pydartsnut-scratch==0.4.0"
+            "pydartsnut-scratch==0.4.1"
         ]
         assert subprocess.check_output([
             python, "-I", "-c",
             "import miniaudio; from importlib.metadata import version; print(version('pydartsnut-scratch'))",
-        ], text=True).strip() == "0.4.0"
+        ], text=True).strip() == "0.4.1"
 
         def frame_ready():
             manager.render(display)

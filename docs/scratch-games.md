@@ -119,7 +119,7 @@ its dependency wheels in the same directory. The `--scratch-wheel` option
 requires the specified engine wheel, and app environment setup runs offline.
 
 ```bash
-python -m pytest --scratch-wheel /path/to/pydartsnut_scratch-0.4.0-py3-none-any.whl \
+python -m pytest --scratch-wheel /path/to/pydartsnut_scratch-0.4.1-py3-none-any.whl \
   tests/test_installed_scratch_game.py tests/test_installed_scratch_widget.py
 ```
 

@@ -92,7 +92,7 @@ silently inherited. See `docs/adr/0002-license-policy.md` for the options.
 
 ## Optional Scratch engine
 
-The firmware installs `pydartsnut-scratch==0.4.0` on demand in Scratch app
+The firmware installs `pydartsnut-scratch==0.4.1` on demand in Scratch app
 environments. It is a separate Dartsnut distribution and resolves its own
 dependencies, including miniaudio, skia-python, numpy and pydartsnut. See each
 package's distribution for notices and license terms.
