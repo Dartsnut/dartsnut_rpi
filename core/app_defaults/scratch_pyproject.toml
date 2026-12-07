@@ -3,7 +3,7 @@
 name = "dartsnut-sb3-game"
 version = "0.0.0"
 requires-python = ">=3.12"
-dependencies = ["pydartsnut-scratch==0.2.0"]
+dependencies = ["pydartsnut-scratch==0.4.1"]
 
 [tool.uv]
 package = false
