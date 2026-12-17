@@ -9,12 +9,10 @@ reverse.
   matters. Zero or several is a hard failure, so an ambiguous payload is refused
   rather than resolved by directory order.
 - The archive must open and contain a parseable ``project.json`` with targets.
-- No extension may be declared that a device cannot provide. Speech,
-  translation, and video sensing need a network endpoint or a camera. Refusing
-  at install means an author learns immediately instead of a player finding out.
-- Pen is supported.
-- Custom extension URLs are refused: they are fetched at load time and a device
-  may have no network.
+- Required costumes and sounds must be members of the archive.
+- Unsupported built-in extensions are kept for the author; the engine skips
+  their blocks. Custom extension URLs are refused and never fetched.
+- The archive is never rewritten. SVG bounds are a rendering concern.
 
 The firmware, not the uploader, writes ``main.py`` and ``pyproject.toml``. That
 is what makes a payload just a Scratch project, and it removes the channel a
@@ -26,10 +24,9 @@ from __future__ import annotations
 import json
 import logging
 import os
-import re
 import shutil
-import tempfile
 import zipfile
+import zlib
 from pathlib import Path
 from typing import Any
 
@@ -89,23 +86,17 @@ def find_project_file(directory: str) -> str:
             f"payload contains {len(entries)} .sb3 projects, expected exactly one: "
             + ", ".join(entries)
         )
-    return os.path.join(directory, entries[0])
+    path = os.path.join(directory, entries[0])
+    if os.path.islink(path):
+        raise ScratchPayloadError("a .sb3 project cannot be a symbolic link")
+    return path
 
 
-def read_project_manifest(sb3_path: str) -> dict[str, Any]:
-    """Read and parse project.json out of an .sb3 archive."""
-    name = os.path.basename(sb3_path)
+def _read_project_manifest(archive: zipfile.ZipFile, name: str) -> dict[str, Any]:
     try:
-        with zipfile.ZipFile(sb3_path) as archive:
-            try:
-                raw = archive.read(PROJECT_MANIFEST)
-            except KeyError as e:
-                raise ScratchPayloadError(f"{name} has no {PROJECT_MANIFEST}") from e
-    except ScratchPayloadError:
-        raise
-    except (zipfile.BadZipFile, OSError) as e:
-        raise ScratchPayloadError(f"{name} is not a valid .sb3: {e}") from e
-
+        raw = archive.read(PROJECT_MANIFEST)
+    except KeyError as e:
+        raise ScratchPayloadError(f"{name} has no {PROJECT_MANIFEST}") from e
     try:
         manifest = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as e:
@@ -115,189 +106,90 @@ def read_project_manifest(sb3_path: str) -> dict[str, Any]:
     if not isinstance(manifest.get("targets"), list) or not manifest["targets"]:
         raise ScratchPayloadError(f"{name} manifest has no targets")
     targets = manifest["targets"]
-    if not all(isinstance(target, dict) for target in targets):
+    if not all(isinstance(target, dict) and isinstance(target.get("isStage", False), bool) for target in targets):
         raise ScratchPayloadError(f"{name} manifest contains an invalid target")
-    if not any(target.get("isStage") for target in targets):
+    stages = sum(target.get("isStage") is True for target in targets)
+    if not stages:
         raise ScratchPayloadError(f"{name} manifest has no stage target")
+    if stages > 1:
+        raise ScratchPayloadError(f"{name} manifest has more than one stage target")
     return manifest
 
 
-def declared_extensions(manifest: dict[str, Any]) -> set[str]:
-    """Extension ids a project declares. Unknown shapes are ignored, not fatal."""
-    declared = manifest.get("extensions")
-    if not isinstance(declared, list):
-        return set()
-    return {str(item) for item in declared if item}
+def _validate_blocks(target: dict[str, Any]) -> None:
+    blocks = target.get("blocks", {})
+    if not isinstance(blocks, dict):
+        raise ScratchPayloadError("invalid blocks: expected an object")
+    for block_id, block in blocks.items():
+        # Scratch serializes standalone variable and list reporters as arrays.
+        if isinstance(block, list) and len(block) >= 3 and block[0] in (12, 13):
+            continue
+        if (
+            not isinstance(block, dict)
+            or not isinstance(block.get("opcode"), str)
+            or not block["opcode"]
+            or (block.get("next") is not None and not isinstance(block["next"], str))
+            or any(key in block and not isinstance(block[key], dict) for key in ("fields", "inputs"))
+        ):
+            raise ScratchPayloadError(f"invalid block {block_id!r}")
 
 
-def unsupported_extensions(manifest: dict[str, Any]) -> set[str]:
-    """The declared extensions this device cannot provide."""
-    return declared_extensions(manifest) & UNSUPPORTED_EXTENSIONS
+def _validate_assets(target: dict[str, Any], members: set[str]) -> None:
+    for kind in ("costume", "sound"):
+        assets = target.get(kind + "s", [])
+        if not isinstance(assets, list):
+            raise ScratchPayloadError(f"invalid {kind}s: expected a list")
+        for entry in assets:
+            if not isinstance(entry, dict):
+                raise ScratchPayloadError(f"invalid {kind} entry")
+            name = entry.get("md5ext")
+            if kind == "sound" and name in (None, "") and entry.get("assetId") and entry.get("dataFormat"):
+                name = f"{entry['assetId']}.{entry['dataFormat']}"
+            if name is not None and (
+                not isinstance(name, str) or name in (".", "..") or any(c in name for c in "/\\:\0")
+            ):
+                raise ScratchPayloadError(f"unsafe {kind} asset reference: {name!r}")
+            if not name or name == PROJECT_MANIFEST or name not in members:
+                raise ScratchPayloadError(f"{kind} asset is missing from the project archive: {name!r}")
 
 
-def custom_extension_urls(manifest: dict[str, Any]) -> list[str]:
-    """Custom extension URLs, which cannot load without network."""
-    urls = manifest.get("extensionURLs")
-    if not isinstance(urls, dict):
-        return []
-    return [str(value) for value in urls.values() if value]
-
-
-# Normalize costume artwork at import so the stage can size it from the viewBox.
-_SVG_TAG = re.compile(rb"<svg\b[^>]*>", re.IGNORECASE | re.DOTALL)
-_ATTR_VIEWBOX = re.compile(rb"\bviewBox\s*=", re.IGNORECASE)
-# Accepts unitless, px, and the common absolute units. A unit-bearing value is
-# still a valid viewBox size: at 96 dpi one pt is 1.333 px, and Scratch only ever
-# compares these numbers against each other for aspect, so the raw value is the
-# honest thing to carry across rather than a lossy conversion.
-_ATTR_WIDTH = re.compile(
-    rb"\bwidth\s*=\s*[\"']([0-9.]+)\s*(?:px|pt|pc|in|cm|mm)?[\"']", re.IGNORECASE
-)
-_ATTR_HEIGHT = re.compile(
-    rb"\bheight\s*=\s*[\"']([0-9.]+)\s*(?:px|pt|pc|in|cm|mm)?[\"']", re.IGNORECASE
-)
-
-
-def _add_viewbox(svg_bytes: bytes) -> bytes | None:
-    """Return the SVG with a derived viewBox, or None when it cannot be derived.
-
-    Idempotent: an SVG that already declares one is returned unchanged.
-    """
-    tag_match = _SVG_TAG.search(svg_bytes)
-    if not tag_match:
-        return None
-    tag = tag_match.group(0)
-    if _ATTR_VIEWBOX.search(tag):
-        return svg_bytes
-    width = _ATTR_WIDTH.search(tag)
-    height = _ATTR_HEIGHT.search(tag)
-    if not width or not height:
-        return None
-    w, h = width.group(1), height.group(1)
-    new_tag = tag[:-1].rstrip() + b' viewBox="0 0 ' + w + b" " + h + b'">'
-    return svg_bytes[:tag_match.start()] + new_tag + svg_bytes[tag_match.end():]
-
-
-def normalize_vector_costumes(sb3_path: str, manifest: dict[str, Any]) -> int:
-    """Rewrite costume SVGs that lack a viewBox, in place. Returns how many changed.
-
-    The whole archive is rewritten rather than patched, because a ZIP cannot grow
-    a member in place. Entries other than the changed SVGs are copied byte for
-    byte, so a project that needs no change is not rewritten at all.
-    """
-    svg_names = {
-        str(costume.get("md5ext") or "")
-        for target in manifest.get("targets", [])
-        if isinstance(target, dict)
-        for costume in (target.get("costumes") or [])
-        if isinstance(costume, dict)
-        and (str(costume.get("md5ext") or "").lower().endswith(".svg")
-             or str(costume.get("dataFormat") or "").lower() == "svg")
-    }
-    svg_names.discard("")
-    if not svg_names:
-        return 0
-
-    replacements: dict[str, bytes] = {}
-    unmeasurable: list[str] = []
-    with zipfile.ZipFile(sb3_path) as archive:
-        available = set(archive.namelist())
-        for requested in sorted(svg_names):
-            name = _resolve_asset_name(requested, available)
-            if name is None:
-                continue
-            original = archive.read(name)
-            updated = _add_viewbox(original)
-            if updated is None:
-                unmeasurable.append(name)
-            elif updated != original:
-                replacements[name] = updated
-
-    if unmeasurable:
-        raise ScratchPayloadError(
-            "costume artwork has no viewBox and no width/height to derive one from, "
-            "so this device cannot size it: " + ", ".join(unmeasurable[:3])
-        )
-    if not replacements:
-        return 0
-
-    directory = os.path.dirname(os.path.abspath(sb3_path))
-    fd, temp_path = tempfile.mkstemp(prefix=".normalized.", suffix=".sb3", dir=directory)
-    os.close(fd)
-    try:
-        with zipfile.ZipFile(sb3_path) as source, zipfile.ZipFile(temp_path, "w") as target:
-            for item in source.infolist():
-                data = replacements.get(item.filename)
-                target.writestr(item, data if data is not None else source.read(item.filename))
-        os.replace(temp_path, sb3_path)
-    except Exception:
-        try:
-            os.remove(temp_path)
-        except OSError:
-            pass
-        raise
-    _log.info("scratch payload: derived a viewBox for %d costume(s)", len(replacements))
-    return len(replacements)
-
-
-def _archive_asset_names(sb3_path: str) -> set[str]:
+def _validate_project(sb3_path: str) -> None:
+    name = os.path.basename(sb3_path)
     try:
         with zipfile.ZipFile(sb3_path) as archive:
-            return {
-                name for name in archive.namelist()
-                if name and not name.endswith("/")
-            }
-    except (zipfile.BadZipFile, OSError) as e:
-        raise ScratchPayloadError(f"{os.path.basename(sb3_path)} is not a valid .sb3: {e}") from e
+            manifest = _read_project_manifest(archive, name)
+            extensions = manifest.get("extensions", [])
+            if not isinstance(extensions, list) or not all(isinstance(ext, str) and ext for ext in extensions):
+                raise ScratchPayloadError("invalid extensions: expected a list of IDs")
+            urls = manifest.get("extensionURLs", {})
+            if not isinstance(urls, dict):
+                raise ScratchPayloadError("invalid extensionURLs: expected an object")
+            if urls:
+                raise ScratchPayloadError("project loads custom extensions; external extensions are not allowed")
 
+            names = archive.namelist()
+            members = set(names)
+            if len(members) != len(names):
+                raise ScratchPayloadError(f"{name} has duplicate archive members")
+            for target in manifest["targets"]:
+                _validate_blocks(target)
+                _validate_assets(target, members)
 
-def _resolve_asset_name(name: str, available: set[str]) -> str | None:
-    if name in available:
-        return name
-    basename = name.rsplit("/", 1)[-1]
-    return basename if basename in available else None
+            corrupt = archive.testzip()
+            if corrupt is not None:
+                raise ScratchPayloadError(f"{name} has a corrupt archive member: {corrupt!r}")
+    except (zipfile.BadZipFile, OSError, RuntimeError, zlib.error) as e:
+        raise ScratchPayloadError(f"{name} is not a valid .sb3: {e}") from e
 
+    skipped = UNSUPPORTED_EXTENSIONS.intersection(extensions)
+    if skipped:
+        _log.warning("scratch payload: unsupported built-in extensions will be skipped: %s", ", ".join(sorted(skipped)))
 
-def _validate_costume_assets(sb3_path: str, manifest: dict[str, Any]) -> None:
-    available = _archive_asset_names(sb3_path)
-    missing: list[str] = []
-    for target in manifest.get("targets", []):
-        for costume in target.get("costumes") or []:
-            if not isinstance(costume, dict):
-                continue
-            name = str(costume.get("md5ext") or "")
-            if not name or _resolve_asset_name(name, available) is None:
-                missing.append(name or "<unnamed costume>")
-    if missing:
-        raise ScratchPayloadError(
-            "costume artwork is missing from the project archive: " + ", ".join(sorted(set(missing))[:3])
-        )
-
-
-def _validated_manifest(sb3_path: str) -> dict[str, Any]:
-    manifest = read_project_manifest(sb3_path)
-    refused = unsupported_extensions(manifest)
-    if refused:
-        raise ScratchPayloadError(
-            "project uses extensions this device does not support: "
-            + ", ".join(sorted(refused))
-        )
-    urls = custom_extension_urls(manifest)
-    if urls:
-        raise ScratchPayloadError(
-            "project loads custom extensions, which a device cannot fetch: "
-            + ", ".join(urls[:3])
-        )
-    _validate_costume_assets(sb3_path, manifest)
-    return manifest
 
 def validate_payload(directory: str) -> str:
-    """Validate and normalize a staged payload; return its project file path."""
+    """Validate a staged payload without changing it; return its project file path."""
     sb3_path = find_project_file(directory)
-    manifest = _validated_manifest(sb3_path)
-    # Fix vector costumes in place before the payload is accepted, so what the
-    # device runs is what was validated.
-    normalize_vector_costumes(sb3_path, manifest)
+    _validate_project(sb3_path)
     return sb3_path
 
 
@@ -330,7 +222,7 @@ def refresh_scaffolding(directory: str) -> None:
         shim_changed = not main_py.is_file() or main_py.read_bytes() != shim
         manifest_changed = not pyproject.is_file() or pyproject.read_bytes() != manifest
         if shim_changed or manifest_changed:
-            _validated_manifest(sb3_path)
+            _validate_project(sb3_path)
             # A rollback may leave a valid environment stamp but restore the old launcher.
             (root / ".venv" / ".dartsnut_stamp").unlink(missing_ok=True)
         if manifest_changed:
