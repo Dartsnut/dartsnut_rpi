@@ -225,7 +225,10 @@ def _run_uv_sync_command(directory: str) -> subprocess.CompletedProcess[str]:
     cmd = [uv_bin(), "sync", "--directory", directory]
     if uses_scratch_engine(directory):
         # Ignore app-supplied uv config and any inherited Python pin.
-        cmd.extend(["--no-config", "--no-install-project", "--python", ">=3.12"])
+        cmd.extend([
+            "--no-config", "--no-install-project", "--python", ">=3.12",
+            "--find-links", str(DEFAULTS_DIR),
+        ])
     try:
         return subprocess.run(
             cmd,
