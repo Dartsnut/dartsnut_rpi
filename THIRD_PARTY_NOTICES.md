@@ -92,10 +92,16 @@ silently inherited. See `docs/adr/0002-license-policy.md` for the options.
 
 ## Optional Scratch engine
 
-The firmware installs `pydartsnut-scratch==0.4.1` on demand in Scratch app
+The firmware installs the bundled `pydartsnut-scratch==0.5.0` wheel on demand in Scratch app
 environments. It is a separate Dartsnut distribution and resolves its own
 dependencies, including miniaudio, skia-python, numpy and pydartsnut. See each
 package's distribution for notices and license terms.
+
+The wheel also redistributes the unmodified offline Scratch paint fonts. Noto
+Sans, Noto Serif, Noto Sans Mono, Noto Sans CJK, Kalam, Pacifico, and Press Start
+2P use the SIL Open Font License 1.1; Permanent Marker uses the Apache License
+2.0. See `pydartsnut_scratch/paint_fonts/NOTICE.txt` in the wheel for copyright
+notices, sources, and the accompanying complete license texts.
 
 ## Historical Scratch 3 runtime notices (AGPL-3.0)
 

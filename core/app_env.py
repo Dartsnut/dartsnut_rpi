@@ -225,7 +225,13 @@ def _run_uv_sync_command(directory: str) -> subprocess.CompletedProcess[str]:
     cmd = [uv_bin(), "sync", "--directory", directory]
     if uses_scratch_engine(directory):
         # Ignore app-supplied uv config and any inherited Python pin.
-        cmd.extend(["--no-config", "--no-install-project", "--python", ">=3.12"])
+        cmd.extend([
+            "--no-config", "--no-install-project", "--python", ">=3.12",
+            "--find-links", str(DEFAULTS_DIR),
+        ])
+        # uv ignores UV_FIND_LINKS when any --find-links argument is supplied.
+        for link in os.environ.get("UV_FIND_LINKS", "").split():
+            cmd.extend(["--find-links", link])
     try:
         return subprocess.run(
             cmd,
